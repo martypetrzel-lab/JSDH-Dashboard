@@ -47,14 +47,26 @@ test("integration API odmítne chybějící a špatný klíč a správný přijm
 
 test("integration API podporuje CORS pouze pro nakonfigurované originy", () => {
   const previous = process.env.INTEGRATION_ALLOWED_ORIGINS;
-  process.env.INTEGRATION_ALLOWED_ORIGINS = "https://bradacovi.eu, https://example.cz";
+  const allowedOrigins = [
+    "https://bradacovi.eu",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+  ];
+  process.env.INTEGRATION_ALLOWED_ORIGINS = allowedOrigins.join(",");
 
-  const allowed = integrationCorsHeaders(new Request(
-    "http://localhost/api/integration/current-crew",
-    { headers: { Origin: "https://bradacovi.eu" } },
-  ));
-  assert.equal(allowed.get("Access-Control-Allow-Origin"), "https://bradacovi.eu");
-  assert.equal(allowed.get("Access-Control-Max-Age"), "86400");
+  for (const origin of allowedOrigins) {
+    const headers = integrationCorsHeaders(new Request(
+      "http://localhost/api/integration/current-crew",
+      { headers: { Origin: origin } },
+    ));
+    assert.equal(headers.get("Access-Control-Allow-Origin"), origin);
+    assert.equal(headers.get("Access-Control-Allow-Methods"), "GET, OPTIONS");
+    assert.equal(headers.get("Access-Control-Allow-Headers"), "Authorization, Content-Type");
+    assert.equal(headers.get("Access-Control-Max-Age"), "86400");
+    assert.equal(headers.get("Vary"), "Origin");
+  }
 
   const denied = integrationCorsHeaders(new Request(
     "http://localhost/api/integration/current-crew",
@@ -62,19 +74,32 @@ test("integration API podporuje CORS pouze pro nakonfigurované originy", () => 
   ));
   assert.equal(denied.has("Access-Control-Allow-Origin"), false);
 
+  const lookalike = integrationCorsHeaders(new Request(
+    "http://localhost/api/integration/current-crew",
+    { headers: { Origin: "http://localhost:3000.evil.example" } },
+  ));
+  assert.equal(lookalike.has("Access-Control-Allow-Origin"), false);
+
   if (previous === undefined) delete process.env.INTEGRATION_ALLOWED_ORIGINS;
   else process.env.INTEGRATION_ALLOWED_ORIGINS = previous;
 });
 
-test("integration API používá bradacovi.eu jako bezpečný výchozí origin", () => {
+test("integration API používá požadované originy jako bezpečný výchozí allowlist", () => {
   const previous = process.env.INTEGRATION_ALLOWED_ORIGINS;
   delete process.env.INTEGRATION_ALLOWED_ORIGINS;
-  const headers = integrationCorsHeaders(new Request(
-    "http://localhost/api/integration/current-crew",
-    { headers: { Origin: "https://bradacovi.eu" } },
-  ));
-
-  assert.equal(headers.get("Access-Control-Allow-Origin"), "https://bradacovi.eu");
+  for (const origin of [
+    "https://bradacovi.eu",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+  ]) {
+    const headers = integrationCorsHeaders(new Request(
+      "http://localhost/api/integration/current-crew",
+      { headers: { Origin: origin } },
+    ));
+    assert.equal(headers.get("Access-Control-Allow-Origin"), origin);
+  }
   if (previous !== undefined) process.env.INTEGRATION_ALLOWED_ORIGINS = previous;
 });
 

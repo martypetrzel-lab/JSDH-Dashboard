@@ -1,4 +1,10 @@
-const DEFAULT_INTEGRATION_ALLOWED_ORIGINS = ["https://bradacovi.eu"];
+const DEFAULT_INTEGRATION_ALLOWED_ORIGINS = [
+  "https://bradacovi.eu",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+];
 
 export function integrationAllowedOrigins(value = process.env.INTEGRATION_ALLOWED_ORIGINS) {
   const origins = value

@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 const allowedOrigin = "https://bradacovi.eu";
-process.env.INTEGRATION_ALLOWED_ORIGINS = allowedOrigin;
+process.env.INTEGRATION_ALLOWED_ORIGINS = [
+  allowedOrigin,
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+].join(",");
 const databaseCalls = { settings: 0, services: 0 };
 const db = {
   settings: {
