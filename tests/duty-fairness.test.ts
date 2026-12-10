@@ -78,3 +78,21 @@ test("po týdnu v záskoku může strojník dostat hlavní službu, i když pův
   assert.equal(result.explanation?.basis,"primary");
   assert.equal(result.explanation?.rows.find(item=>item.role==="DRIVER")?.roleHours,0);
 });
+
+test("14./21./28. 12.: třetí oprávněný strojník dostane hlavní funkci místo opakování po týdnu pauzy",()=>{
+  const roster=(day:number,memberId:string,status="CONFIRMED"):DutyWeek=>({
+    status,weekStart:new Date(Date.UTC(2026,11,day,5)),weekEnd:new Date(Date.UTC(2026,11,day+7,5)),
+    assignments:[{id:"s",role:"DRIVER",memberId}],replacements:[],
+  });
+  const start=new Date("2026-12-28T05:00Z");
+  const end=new Date("2027-01-04T05:00Z");
+  const older=roster(7,"third");
+  const history=[older,roster(14,"first"),roster(21,"second")];
+  const base=[candidate("first","DRIVER",true),candidate("second","DRIVER",true),candidate("third","DRIVER",true),candidate("v","COMMANDER",true),candidate("h1","FIREFIGHTER",false),candidate("h2","FIREFIGHTER",false)];
+  const plan=(members:Candidate[],historyToUse=history)=>planRotatingDutyWeek(members,historyToUse,{start,end},new Date("2026-12-10T12:00Z"),DEFAULT_SERVICE_SETTINGS,DEFAULT_FAIRNESS_SETTINGS,()=>0);
+  assert.equal(plan(base).plan?.crew.find(item=>item.role==="DRIVER")?.member.id,"third");
+  const fallback=plan(base.map(c=>c.id==="third"?{...c,roles:["FIREFIGHTER"]}:c));
+  assert.equal(fallback.plan?.crew.find(item=>item.role==="DRIVER")?.member.id,"first");
+  assert.deepEqual(fallback.explanation?.secondWeekRoleRepeats,[{role:"DRIVER",weeks:1}]);
+  assert.equal(plan(base,[older,roster(14,"first","CANCELLED"),roster(21,"second")]).plan?.crew.find(item=>item.role==="DRIVER")?.member.id,"first");
+});

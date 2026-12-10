@@ -1138,13 +1138,16 @@ export function planCoveredSegments(
 
 type KeyDutyRole = "COMMANDER" | "DRIVER";
 type KeyRoleHolders = Partial<Record<KeyDutyRole,string>>;
-export type CrewRotation = { previous?: readonly string[]; next?: readonly string[]; previousRoles?: KeyRoleHolders; nextRoles?: KeyRoleHolders };
+export type CrewRotation = { previous?: readonly string[]; next?: readonly string[]; previousRoles?: KeyRoleHolders; nextRoles?: KeyRoleHolders; earlierRoles?: KeyRoleHolders; laterRoles?: KeyRoleHolders };
 export function adjacentDutyRoleRepeats(role:Role,id:string,rotation:CrewRotation) {
   return role==="FIREFIGHTER" ? 0 : Number(rotation.previousRoles?.[role]===id)+Number(rotation.nextRoles?.[role]===id);
 }
-function adjacentDutyRoleCost(role:Role,id:string,rotation:CrewRotation) {
-  // Avoid repeating a commander first, then a driver. There are at most two neighbouring drivers.
-  return adjacentDutyRoleRepeats(role,id,rotation)*(role==="COMMANDER"?3:1);
+export function secondWeekDutyRoleRepeats(role:Role,id:string,rotation:CrewRotation) {
+  return role==="FIREFIGHTER" ? 0 : Number(rotation.earlierRoles?.[role]===id)+Number(rotation.laterRoles?.[role]===id);
+}
+export function dutyRoleRotationCost(role:Role,id:string,rotation:CrewRotation) {
+  // Adjacent repeats take priority: even all four second-week matches total at most 8.
+  return (9*adjacentDutyRoleRepeats(role,id,rotation)+secondWeekDutyRoleRepeats(role,id,rotation))*(role==="COMMANDER"?3:1);
 }
 export const rotationBlockedMessage = "Jinou plně pokrytou čtveřici se nepodařilo sestavit. Stejná posádka jako v sousedním týdnu se automaticky neuložila.";
 const completeRoster = (ids?: readonly string[]) => ids?.length === 4 && new Set(ids).size === 4 ? new Set(ids) : null;
@@ -1216,7 +1219,7 @@ export function solveCoveredWeek(
       );
     for (const member of pool) {
       const repeated = repeatedSoFar + Number(previous?.has(member.id) ?? false);
-      const roleCost=repeatedRoleCost+(constraint?adjacentDutyRoleCost(role,member.id,constraint.rotation):0);
+      const roleCost=repeatedRoleCost+(constraint?dutyRoleRotationCost(role,member.id,constraint.rotation):0);
       if (constraint && (repeated > constraint.maxPrevious || roleCost>constraint.maxRoleCost)) continue;
       used.add(member.id);
       picked.push({
@@ -1278,16 +1281,16 @@ export function solveWeeklyDraft(
   const targetDt = Math.max(2, configuredMinimumDt);
   const previous = completeRoster(rotation?.previous);
   const next = completeRoster(rotation?.next);
-  const constrained = !!rotation && !!(previous || next || rotation.previousRoles || rotation.nextRoles);
+  const constrained = !!rotation && !!(previous || next || rotation.previousRoles || rotation.nextRoles || rotation.earlierRoles || rotation.laterRoles);
   let unavailable: ReturnType<typeof solveCoveredWeek> = { plan: null, diagnostic: null };
   const maxDt = Math.min(targetDt, candidates.filter(candidate=>candidate.dt&&candidate.active&&!candidate.reserveOnly&&!candidate.system).length);
   // Only test costs that an eligible pair can actually produce.
   const possibleCosts=(role:KeyDutyRole)=>new Set(candidates.filter(person=>baseCrewEligibility(person,role,start,end).eligible)
-    .map(person=>rotation?adjacentDutyRoleCost(role,person.id,rotation):0));
+    .map(person=>rotation?dutyRoleRotationCost(role,person.id,rotation):0));
   const commanders=possibleCosts("COMMANDER"), drivers=possibleCosts("DRIVER");
   const limits=[...new Set([...commanders].flatMap(c=>[...drivers].map(d=>c+d)))].sort((a,b)=>a-b);
   for (let required=maxDt; required>=0; required--) {
-    // At equal DT, rotate key roles first, then minimise repeated crew members as a whole.
+    // At equal coverage, require the best feasible key-role rotation (including two weeks apart).
     for(const maxRoleCost of limits.length?limits:[0]){
       const reuseLimits = previous ? [0,1,2,3] : [4];
       for (const maxPrevious of reuseLimits) {
