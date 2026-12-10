@@ -15,13 +15,24 @@ export function czechMonthLabel(date:Date){return new Intl.DateTimeFormat('cs-CZ
 export function latestDtActivity(memberId:string,activities:DtActivityRow[]){return activities.filter(activity=>activity.memberId===memberId).sort((left,right)=>right.date.localeCompare(left.date))[0]??null;}
 export function latestDriverActivity(memberId:string,activities:DriverActivityRow[]){return activities.filter(activity=>activity.memberId===memberId).sort((left,right)=>right.date.localeCompare(left.date))[0]??null;}
 export function dtDuty(member:ConditioningMember,activities:DtActivityRow[],now=new Date(),warningDays=30){if(!member.dt)return null;const last=latestDtActivity(member.id,activities);if(!last)return{last:null,due:null,days:null,status:'missing' as const};const due=addCalendarMonths(parseActivityDate(last.date),3),today=pragueDateOnly(now),days=Math.ceil((due.getTime()-today.getTime())/86400000);return{last,due:activityDateValue(due),days,status:days<0?'expired' as const:days<=warningDays?'warning' as const:'ok' as const};}
-export function driverDuty(member:ConditioningMember,activities:DriverActivityRow[],now=new Date()){if(!member.canDrive)return null;const current=pragueMonth(now),currentActivity=activities.filter(activity=>{if(activity.memberId!==member.id)return false;const date=parseActivityDate(activity.date);return date.getUTCFullYear()===current.year&&date.getUTCMonth()+1===current.month;}).sort((left,right)=>right.date.localeCompare(left.date))[0]??null;const nextDue=new Date(Date.UTC(current.year,current.month+1,0,12));return{fulfilled:currentActivity!==null,last:latestDriverActivity(member.id,activities),currentActivity,nextDue:activityDateValue(nextDue)};}
+export function driverDuty(member:ConditioningMember,activities:DriverActivityRow[],now=new Date()){
+  if(!member.canDrive)return null;
+  const current=pragueMonth(now),today=activityDateValue(pragueDateOnly(now));
+  const last=latestDriverActivity(member.id,activities.filter(activity=>activity.date<=today));
+  const currentActivity=last?.date.startsWith(`${current.year}-${String(current.month).padStart(2,'0')}-`)?last:null;
+  // Until this month's ride has taken place, its deadline is the end of this month.
+  // After completion, show the next month's deadline, not the completed one.
+  const nextDue=new Date(Date.UTC(current.year,current.month+(currentActivity?1:0),0,12));
+  return{fulfilled:currentActivity!==null,last,currentActivity,nextDue:activityDateValue(nextDue)};
+}
 export function medicalDuty(member:ConditioningMember,now=new Date(),warningDays=60){if(!member.medicalValidUntil)return{validUntil:null,days:null,status:'missing' as const};const validUntil=parseActivityDate(member.medicalValidUntil),today=pragueDateOnly(now),days=Math.ceil((validUntil.getTime()-today.getTime())/86400000);return{validUntil:member.medicalValidUntil,days,status:days<0?'expired' as const:days<=warningDays?'warning' as const:'ok' as const};}
 export function conditioningDutySummary(data:ConditioningData,now=new Date()){
   const members=data.members.filter(member=>!member.systemAccount);
+  const today=activityDateValue(pragueDateOnly(now));
+  const dtActivities=data.dtActivities.filter(activity=>activity.date<=today);
   return{
-    dt:members.filter(member=>member.dt).map(member=>{const duty=dtDuty(member,data.dtActivities,now,data.warningDays)!;return{name:member.name,status:duty.status,last:duty.last?.date??null,due:duty.due,days:duty.days};}),
-    drivers:members.filter(member=>member.canDrive).map(member=>{const duty=driverDuty(member,data.driverActivities,now)!;return{name:member.name,fulfilled:duty.fulfilled,date:duty.currentActivity?.date??null,vehicle:duty.currentActivity?.vehicle?.trim()||null,nextDue:duty.nextDue};}),
+    dt:members.filter(member=>member.dt).map(member=>{const duty=dtDuty(member,dtActivities,now,data.warningDays)!;return{name:member.name,status:duty.status,last:duty.last?.date??null,due:duty.due,days:duty.days};}),
+    drivers:members.filter(member=>member.canDrive).map(member=>{const duty=driverDuty(member,data.driverActivities,now)!;return{name:member.name,fulfilled:duty.fulfilled,date:duty.last?.date??null,vehicle:duty.last?.vehicle?.trim()||null,nextDue:duty.nextDue};}),
     medical:members.map(member=>{const duty=medicalDuty(member,now);return{name:member.name,...duty};}),
     monthLabel:czechMonthLabel(now),
   };
