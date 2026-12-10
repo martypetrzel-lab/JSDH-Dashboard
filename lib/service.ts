@@ -11,6 +11,8 @@ export type Candidate = {
   roles: Role[];
   serviceCount: number;
   roleServiceCount?: Partial<Record<Role, number>>;
+  plannedServiceTime?: number;
+  plannedRoleTime?: Partial<Record<Role, number>>;
   lastService: Date | null;
   servedPreviousWeek?: boolean;
   unavailable?: { from: Date; to: Date }[];
@@ -286,6 +288,12 @@ export function serviceWeek(
     settings.timezone,
   );
   return { start, end };
+}
+// Calendar-week subtraction keeps the same local hour across daylight saving.
+export function previousServiceStart(start: Date, settings: ServiceTimeSettings, weeks = 1) {
+  const parts = zoneParts(start, settings.timezone);
+  const day = shiftedDateParts(Number(parts.year), Number(parts.month), Number(parts.day), -7*weeks);
+  return zonedDate(day.year, day.month, day.day, settings.weekStartHour, 0, settings.timezone);
 }
 export function nextServiceWeek(
   reference: Date,
@@ -917,6 +925,12 @@ function orderedCandidates(
           : 0) ||
         (fairness.considerTotal
           ? left.candidate.serviceCount - right.candidate.serviceCount
+          : 0) ||
+        (fairness.considerRole
+          ? (left.candidate.plannedRoleTime?.[role] ?? 0) - (right.candidate.plannedRoleTime?.[role] ?? 0)
+          : 0) ||
+        (fairness.considerTotal
+          ? (left.candidate.plannedServiceTime ?? 0) - (right.candidate.plannedServiceTime ?? 0)
           : 0) ||
         (fairness.preferRested
           ? (left.candidate.lastService?.getTime() ?? 0) -
