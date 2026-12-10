@@ -8,13 +8,12 @@ import {
   formatServiceDateTime,
   serviceWeeksForMonth,
   shouldCreateMonthDraft,
-  solveCoveredWeek,
+  solveWeeklyDraft,
   type Candidate,
   type Role,
 } from "@/lib/service";
 import { toPlanningCandidates } from "@/lib/service-candidates";
 import { serializeWeeklyService } from "@/lib/weekly-service-data";
-import { syncServiceReplacements } from "@/lib/service-replacements-server";
 
 export const runtime = "nodejs";
 const schema = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) });
@@ -92,7 +91,7 @@ export async function POST(request: Request) {
               intervalMinutes: item.intervalMinutes,
             })) ?? [],
       }));
-      const solved = solveCoveredWeek(
+      const solved = solveWeeklyDraft(
         candidates,
         interval.start,
         interval.end,
@@ -123,6 +122,8 @@ export async function POST(request: Request) {
               weekStart: interval.start,
               weekEnd: interval.end,
               status: "DRAFT",
+              needsCrewChange: Boolean(solved.dtWarning),
+              crewIssue: solved.dtWarning,
             },
           }),
           slots = new Map<Role, number>(),
@@ -158,14 +159,13 @@ export async function POST(request: Request) {
             action: "WEEK_DRAFT_CREATED",
             entity: "WeeklyService",
             entityId: service.id,
-            description: `Návrh služby byl vytvořen v měsíčním plánu ${month}.${solved.diagnostic ? " 1 interval vyžaduje ruční záskok." : ""}`,
+            description: `Návrh služby byl vytvořen v měsíčním plánu ${month}.${solved.dtWarning ? " " + solved.dtWarning : ""}`,
             actor: "Administrátor",
           },
         });
         return service.id;
       });
       createdIds.push(id);
-      await syncServiceReplacements(id);
       history.push(
         ...plan.crew.map((assignment) => ({
           memberId: assignment.member.id,
@@ -179,7 +179,7 @@ export async function POST(request: Request) {
         action: "MONTH_PLAN_CREATED",
         entity: "MonthlyPlan",
         entityId: month,
-        description: `Měsíční plán ${month} byl vytvořen; nové plně pokryté návrhy: ${createdIds.length}.`,
+        description: `Měsíční plán ${month} byl vytvořen; nové návrhy: ${createdIds.length}.`,
         actor: "Administrátor",
       },
     });

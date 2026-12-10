@@ -1329,6 +1329,11 @@ function WeekCard({
             Důvod zrušení: {service.cancellationReason}
           </div>
         )}
+        {service.status === "DRAFT" && !service.crewIssue?.startsWith("Návrh: pokrytí DT") && service.crew.filter((item) => item.dt).length < Math.max(2, settings.minimumDt) && (
+          <div className="planning-error">
+            Návrh má v základní sestavě {service.crew.filter((item) => item.dt).length}/{Math.max(2, settings.minimumDt)} nositelů DT. Před použitím rozpis zkontrolujte.
+          </div>
+        )}
         {service.status !== "CANCELLED" && service.needsCrewChange && (
           <div className="planning-error crew-change-required">
             <strong>{unresolvedReplacement ? "Vyžaduje záskok" : "Vyžaduje změnu sestavy"}</strong>

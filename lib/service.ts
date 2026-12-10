@@ -1134,6 +1134,7 @@ export function solveCoveredWeek(
     picked: (Assignment & { assignmentId: string })[] = [],
     used = new Set<string>();
   let solution: CoveredWeekPlan | null = null,
+    fallback: CoveredWeekPlan | null = null,
     lastDiagnostic: CoverageDiagnostic | null = null;
   const search = (index: number) => {
     if (solution) return;
@@ -1147,16 +1148,23 @@ export function solveCoveredWeek(
         minimumDt,
         random,
       );
-      lastDiagnostic = coverage.diagnostic;
       const repeated = picked.filter(
           (item) => item.member.servedPreviousWeek,
         ).length,
         level: 1 | 2 | 3 = repeated === 0 ? 1 : repeated < 4 ? 2 : 3;
-      solution = {
+      const plan: CoveredWeekPlan = {
         crew: [...picked],
         replacements: coverage.replacements,
         fairnessLevel: level,
       };
+      // DT is a team constraint. Do not rank or filter individuals by DT
+      // unless it is needed for the four-person crew to meet that constraint.
+      const diagnostic = coverage.diagnostic ?? simultaneousDtGap(plan, candidates, start, end, minimumDt);
+      if (!diagnostic) solution = plan;
+      else if (!fallback) {
+        fallback = plan;
+        lastDiagnostic = diagnostic;
+      }
       return;
     }
     const role = roles[index],
@@ -1185,8 +1193,65 @@ export function solveCoveredWeek(
     }
   };
   search(0);
-  return { plan: solution, diagnostic: lastDiagnostic };
+  return { plan: solution ?? fallback, diagnostic: solution ? null : lastDiagnostic };
 }
+// Two individually valid replacements may overlap and remove the last DT holder.
+function simultaneousDtGap(
+  plan: CoveredWeekPlan, candidates: Candidate[], start: Date, end: Date, minimumDt: number,
+): CoverageDiagnostic | null {
+  if (!minimumDt || !plan.replacements.length) return null;
+  const members = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+  const boundaries = [start.getTime(), end.getTime(), ...plan.replacements.flatMap((item) => [item.from.getTime(), item.to.getTime()])].sort((a, b) => a - b);
+  for (let i = 0; i + 1 < boundaries.length; i++) {
+    const from = new Date(boundaries[i]), to = new Date(boundaries[i + 1]);
+    if (from >= to) continue;
+    const active = plan.replacements.filter((item) => intervalsOverlap(from, to, item.from, item.to));
+    const count = plan.crew.filter((assignment) => {
+      const replacement = active.find((item) => item.assignmentId === assignment.assignmentId);
+      return replacement ? replacement.valid && members.get(replacement.replacementMemberId ?? "")?.dt : assignment.member.dt;
+    }).length;
+    if (count < minimumDt && active.length) {
+      return {
+        from, to, missingRole: active[0].role, availableCandidates: 0,
+        absentAssignments: active.map((item) => ({
+          assignmentId: item.assignmentId, memberId: item.originalMemberId, role: item.role,
+          slot: item.role === "FIREFIGHTER" ? Number(item.assignmentId.split("-").at(-1)) - 1 : 1,
+        })),
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Proposal only. Try the DT target without giving a personal ranking bonus for DT.
+ * Never relax the required commander/driver/two-firefighter base roles.
+ */
+export function solveWeeklyDraft(
+  candidates: Candidate[],
+  start: Date,
+  end: Date,
+  configuredMinimumDt = 1,
+  fairness: FairnessSettings = DEFAULT_FAIRNESS_SETTINGS,
+  random = Math.random,
+) {
+  const targetDt = Math.max(2, configuredMinimumDt);
+  let unavailable: ReturnType<typeof solveCoveredWeek> = { plan: null, diagnostic: null };
+  for (let required = Math.min(targetDt, candidates.filter((candidate) => candidate.dt && candidate.active && !candidate.reserveOnly && !candidate.system).length); required >= 0; required--) {
+    const result = solveCoveredWeek(candidates, start, end, required, fairness, random);
+    // A warning about DT must never stand in for an uncovered period or an absent role.
+    if (result.plan && !result.diagnostic) {
+      return { ...result, coverageDt: required, dtWarning: required < targetDt ? dtShortageWarning(targetDt, required) : null };
+    }
+    if (!unavailable.diagnostic && result.diagnostic) unavailable = { plan: null, diagnostic: result.diagnostic };
+  }
+  return { ...unavailable, coverageDt: null, dtWarning: null };
+}
+
+export function dtShortageWarning(target: number, covered: number) {
+  return `Návrh: pokrytí DT ${covered}/${target}. Před použitím rozpis zkontrolujte.`;
+}
+
 export function replacementStatistics(
   items: Pick<
     ReplacementPlanItem,
