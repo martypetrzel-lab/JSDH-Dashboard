@@ -87,8 +87,10 @@ type ReplacementInput = {
   reason: string;
   replacementMemberId?: string | null;
   forceManualOverride?: boolean;
+  previewToken?: string;
+  recordOnly?: boolean;
 };
-type ReplacementCandidate = { id:string; name:string; dt:boolean; eligible:boolean; warnings:string[]; reason:string|null; blockingIntervals:{type:"UNAVAILABILITY"|"RECURRING";from:string;to:string}[] };
+type ReplacementCandidate = { preview?:{rolesCovered:boolean;minDt:number;minimumDt:number;targetDt:number;warning:string|null;token:string}|null; id:string; name:string; dt:boolean; eligible:boolean; warnings:string[]; reason:string|null; blockingIntervals:{type:"UNAVAILABILITY"|"RECURRING";from:string;to:string}[] };
 type UnresolvedConfirmation = {
   service: DashboardService;
   replacements: { id:string; originalName:string; from:string; to:string; issue:string|null }[];
@@ -1091,6 +1093,14 @@ function WeekCard({
   const [outageReplacementMemberId, setOutageReplacementMemberId] = useState("");
   const [replacementCandidates, setReplacementCandidates] = useState<ReplacementCandidate[]>([]);
   const [replacementCandidatesBusy, setReplacementCandidatesBusy] = useState(false);
+  const [previewKey, setPreviewKey] = useState("");
+  const [previewError, setPreviewError] = useState("");
+  const strictOutage = !!outage && !outage.replacementId && outage.mode !== "REPLACE";
+  const requestKey = outage ? [outage.assignmentId, outage.mode, outageFrom, outageTo, outage.replacementId].join("|") : "";
+  const eligiblePreviews = replacementCandidates.filter(candidate => candidate.eligible && candidate.preview);
+  const suggestedReplacement = strictOutage && previewKey === requestKey
+    ? (outageReplacementMemberId ? eligiblePreviews.find(candidate=>candidate.id===outageReplacementMemberId) : eligiblePreviews[0]) : undefined;
+
   const [manualOverrideConfirmationOpen, setManualOverrideConfirmationOpen] = useState(false);
   const [roleDialogOpen, setRoleDialogOpen] = useState(false);
   const [roleDraft, setRoleDraft] = useState<Record<string, string>>({});
@@ -1186,6 +1196,7 @@ function WeekCard({
       );
     setOutage({ assignmentId, mode: "CUSTOM", replacementId: replacement?.id });
     setReplacementCandidates([]);
+    setPreviewKey(""); setPreviewError("");
     setOutageFrom(nextFrom);
     setOutageTo(nextTo);
     setOutageReason(replacement?.reason ?? "");
@@ -1194,6 +1205,7 @@ function WeekCard({
   useEffect(() => {
     if (!outage || outage.mode === "REPLACE") return;
     const from = fromLocalDateTimeInput(outageFrom, settings.timezone), to = outage.mode === "UNTIL_END" ? new Date(service.to) : fromLocalDateTimeInput(outageTo, settings.timezone);
+    setPreviewError("");
     if (!from || !to || from >= to) return;
     let cancelled=false;
     const controller = new AbortController();
@@ -1203,14 +1215,16 @@ function WeekCard({
       try {
         const params = new URLSearchParams({ assignmentId:outage.assignmentId, from:from.toISOString(), to:to.toISOString() });
         if(outage.replacementId)params.set("ignoreReplacementId",outage.replacementId);
+        else params.set("preview","1");
         const response=await fetch(`/api/services/${service.id}/replacement-candidates?${params}`, { cache: "no-store", signal: controller.signal }),body=await response.json();
-        if(!cancelled&&response.ok)setReplacementCandidates(body.candidates);
+        if(!cancelled && response.ok) { setReplacementCandidates(body.candidates); setPreviewKey(requestKey); }
+        else if (!cancelled) setPreviewError(body.error ?? "Náhled se nepodařilo načíst.");
       } catch (error) {
-        if (!cancelled && !(error instanceof DOMException && error.name === "AbortError")) setReplacementCandidates([]);
+        if (!cancelled && !(error instanceof DOMException && error.name === "AbortError")) setPreviewError("Náhled se nepodařilo načíst.");
       } finally { if(!cancelled)setReplacementCandidatesBusy(false); }
     },250);
     return()=>{cancelled=true;window.clearTimeout(timer);controller.abort()};
-  },[outage,outageFrom,outageTo,service.id,service.to,settings.timezone]);
+  },[outage,outageFrom,outageTo,service.id,service.to,settings.timezone,requestKey]);
   const ids = service.crew.map(
       (item) => draft[key(item.roleKey, item.slot)] ?? item.memberId,
     ),
@@ -1262,7 +1276,7 @@ function WeekCard({
     }));
     setTarget(null);
   };
-  const submitOutage = async (warningsConfirmed = false) => {
+  const submitOutage = async (warningsConfirmed = false, recordOnly = false) => {
     if (!outage) return;
     if (outage.mode === "REPLACE") {
       const member = service.crew.find(
@@ -1281,6 +1295,19 @@ function WeekCard({
           ? new Date(service.to)
           : fromLocalDateTimeInput(outageTo, settings.timezone);
     if (!from || !to || from >= to) {
+      return;
+    }
+    if (strictOutage) {
+      if (recordOnly) {
+        if (previewKey !== requestKey || eligiblePreviews.length) return;
+        if (!window.confirm("Zaznamenat výpadek bez náhradníka? Tato pozice zůstane nepokrytá.")) return;
+      } else if (!suggestedReplacement?.preview) return;
+      const success = await onSaveReplacement({
+        assignmentId: outage.assignmentId, from: from.toISOString(), to: to.toISOString(), reason: outageReason,
+        replacementMemberId: recordOnly ? null : suggestedReplacement!.id,
+        previewToken: recordOnly ? undefined : suggestedReplacement!.preview!.token, recordOnly,
+      });
+      if (success) setOutage(null);
       return;
     }
     const manuallySelected = replacementCandidates.find(
@@ -1811,15 +1838,23 @@ function WeekCard({
                 </button>
               </div>
             )}
+            {strictOutage && <div className="duty-draw-explanation" aria-live="polite">
+              <strong>Náhled výměny</strong>
+              {previewError ? <p>{previewError}</p> : suggestedReplacement?.preview ? <>
+                <p>{selectedOutageMember?.role}: {selectedOutageMember?.name} → {suggestedReplacement.name}. Ostatní místa se nemění.</p>
+                <p>Velitel i strojník jsou zajištění v celém intervalu. DT po změně: nejméně {suggestedReplacement.preview.minDt}/{suggestedReplacement.preview.targetDt}.</p>
+                {suggestedReplacement.preview.warning && <p>{suggestedReplacement.preview.warning}</p>}
+              </> : <p>{previewKey === requestKey && !eligiblePreviews.length ? "V tomto intervalu není dostupný náhradník, který zajistí všechny role a splní pravidla DT." : previewKey === requestKey ? "Vyberte náhradníka pro nový interval." : "Po zadání platného intervalu ověříme dostupné náhradníky."}</p>}
+            </div>}
             {outage?.mode !== "REPLACE" && (
               <>
                 <label>
                   Náhradník
                   <select value={outageReplacementMemberId} onChange={(event)=>setOutageReplacementMemberId(event.target.value)}>
                     <option value="">Automaticky vybrat</option>
-                    {replacementCandidates.map((candidate)=><option key={candidate.id} value={candidate.id}>{candidate.name}{candidate.dt?" · DT":""}{candidate.eligible?" · dostupný":` · varování: ${candidate.reason??"standardní pravidla nesplněna"}`}</option>)}
+                    {(strictOutage ? eligiblePreviews : replacementCandidates).map((candidate)=><option key={candidate.id} value={candidate.id}>{candidate.name}{candidate.dt?" · DT":""}{candidate.eligible?" · dostupný":` · varování: ${candidate.reason??"standardní pravidla nesplněna"}`}</option>)}
                   </select>
-                  <small>{replacementCandidatesBusy?"Ověřuji kandidáty pro zadaný interval…":outageReplacementMemberId?(()=>{const candidate=replacementCandidates.find((item)=>item.id===outageReplacementMemberId);const intervals=candidate?.blockingIntervals.map((period)=>`${formatServiceDateTime(new Date(period.from),settings.timezone)} → ${formatServiceDateTime(new Date(period.to),settings.timezone)}`).join(" · ");return[candidate?.warnings.join(" · "),intervals].filter(Boolean).join(" · ")||"Vybraný člen splňuje podmínky."})():"Systém vybere vhodného náhradníka automaticky."}</small>
+                  {!strictOutage && <small>{replacementCandidatesBusy?"Ověřuji kandidáty pro zadaný interval…":outageReplacementMemberId?(()=>{const candidate=replacementCandidates.find((item)=>item.id===outageReplacementMemberId);const intervals=candidate?.blockingIntervals.map((period)=>`${formatServiceDateTime(new Date(period.from),settings.timezone)} → ${formatServiceDateTime(new Date(period.to),settings.timezone)}`).join(" · ");return[candidate?.warnings.join(" · "),intervals].filter(Boolean).join(" · ")||"Vybraný člen splňuje podmínky."})():"Systém vybere vhodného náhradníka automaticky."}</small>}
                 </label>
                 <label>
                   Od
@@ -1854,15 +1889,18 @@ function WeekCard({
             <Button variant="outline" onClick={() => setOutage(null)}>
               Zrušit
             </Button>
+            {strictOutage && previewKey === requestKey && !eligiblePreviews.length &&
+              <Button variant="outline" disabled={busy} onClick={() => void submitOutage(false,true)}>Zaznamenat výpadek bez záskoku</Button>}
             <Button
               className="primary-action compact"
+              disabled={busy || (strictOutage && !suggestedReplacement)}
               onClick={() => void submitOutage()}
             >
               {outage?.mode === "REPLACE"
                 ? "Vybrat nového člena"
                 : outage?.replacementId
                   ? "Uložit změny"
-                  : outageReplacementMemberId ? "Uložit záskok" : "Najít a uložit náhradníka"}
+                  : strictOutage ? "Potvrdit výměnu" : "Uložit záskok"}
             </Button>
           </DialogFooter>
         </DialogContent>
