@@ -3825,3 +3825,15 @@ button.training-statistics-row:hover {
     padding: 11px 10px;
   }
 }
+
+.duty-draw-explanation {
+  margin-block: .75rem;
+  padding: .8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  line-height: 1.5;
+}
+.duty-draw-explanation summary { cursor: pointer; font-weight: 650; }
+.duty-draw-explanation p, .duty-draw-explanation ul { margin-block: .65rem 0; }
+.duty-draw-explanation ul { display: grid; gap: .65rem; padding-inline-start: 1.2rem; }
+.duty-draw-explanation small { color: var(--muted-foreground); }

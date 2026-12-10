@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { DutyDrawExplanation } from "./duty-draw-explanation";
 import {
   CalendarDays,
   Check,
@@ -1343,6 +1344,9 @@ function WeekCard({
               <Button variant="outline" size="sm" disabled={busy} onClick={onReroll}>Přegenerovat tento týden</Button>
             </span>
           </div>
+        )}
+        {service.status === "DRAFT" && (
+          <DutyDrawExplanation key={service.crew.map(member => `${member.assignmentId}:${member.memberId}:${member.roleKey}`).join("|")} service={service} timezone={settings.timezone} />
         )}
         <div className="crew-list">
           {service.crew.map((member, index) => {

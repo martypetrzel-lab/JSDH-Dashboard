@@ -14,6 +14,8 @@ import {
 } from "@/lib/service";
 import { toPlanningCandidates } from "@/lib/service-candidates";
 import { serializeWeeklyService } from "@/lib/weekly-service-data";
+import { dutyWindow, useDutyTime, explainDutyDraw, DUTY_EXPLANATION_ACTION, type DutyWeek } from "@/lib/duty-fairness";
+import { readDutyWeeks } from "@/lib/duty-fairness-server";
 
 export const runtime = "nodejs";
 const schema = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) });
@@ -27,20 +29,12 @@ export async function POST(request: Request) {
   try {
     const { month } = schema.parse(await request.json()),
       prisma = getPrisma();
-    const [settings, members, allHistory] = await Promise.all([
+    const [settings, members] = await Promise.all([
       prisma.settings.findUnique({ where: { id: "default" } }),
       prisma.member.findMany({
         include: {
           unavailability: true,
           recurringUnavailability: { where: { active: true } },
-        },
-      }),
-      prisma.weeklyServiceAssignment.findMany({
-        where: { service: { status: { in: ["CONFIRMED", "DRAFT"] } } },
-        select: {
-          memberId: true,
-          role: true,
-          service: { select: { weekStart: true, status: true } },
         },
       }),
     ]);
@@ -68,7 +62,10 @@ export async function POST(request: Request) {
         where: { weekStart: { in: intervals.map((item) => item.start) } },
         include: { assignments: true },
       }),
-      history = [...allHistory],
+      now = new Date(),
+      history: DutyWeek[] = intervals.length
+        ? await readDutyWeeks(dutyWindow(intervals[0].start, rules), intervals.at(-1)!.start)
+        : [],
       createdIds: string[] = [],
       errors: { from: string; error: string }[] = [];
     for (const interval of intervals) {
@@ -76,9 +73,9 @@ export async function POST(request: Request) {
         (item) => item.weekStart.getTime() === interval.start.getTime(),
       );
       if (!shouldCreateMonthDraft(saved?.status ?? null)) continue;
-      const candidates: Candidate[] = toPlanningCandidates(
+      const candidates: Candidate[] = useDutyTime(toPlanningCandidates(
         members,
-        history,
+        [],
         interval.start,
       ).map((candidate) => ({
         ...candidate,
@@ -90,7 +87,7 @@ export async function POST(request: Request) {
               durationMinutes: item.durationMinutes,
               intervalMinutes: item.intervalMinutes,
             })) ?? [],
-      }));
+      })), history, interval.start, now, rules);
       const solved = solveWeeklyDraft(
         candidates,
         interval.start,
@@ -116,6 +113,7 @@ export async function POST(request: Request) {
         continue;
       }
       const plan = solved.plan;
+      const explanation = explainDutyDraw(plan.crew, candidates, interval.start, interval.end, now, rules, fairness, solved.coverageDt ?? 0);
       const id = await prisma.$transaction(async (tx) => {
         const service = await tx.weeklyService.create({
             data: {
@@ -163,16 +161,18 @@ export async function POST(request: Request) {
             actor: "Administrátor",
           },
         });
+        await tx.auditLog.create({ data: {
+          action: DUTY_EXPLANATION_ACTION, entity: "WeeklyService", entityId: service.id,
+          description: JSON.stringify(explanation), actor: "Systém",
+        } });
         return service.id;
       });
       createdIds.push(id);
-      history.push(
-        ...plan.crew.map((assignment) => ({
-          memberId: assignment.member.id,
-          role: assignment.role,
-          service: { weekStart: interval.start, status: "DRAFT" as const },
-        })),
-      );
+      history.push({
+        status: "DRAFT", weekStart: interval.start, weekEnd: interval.end,
+        assignments: plan.crew.map(item => ({ id: item.assignmentId, memberId: item.member.id, role: item.role })),
+        replacements: plan.replacements.map(item => ({ ...item, source: "RECURRING" })),
+      });
     }
     await prisma.auditLog.create({
       data: {

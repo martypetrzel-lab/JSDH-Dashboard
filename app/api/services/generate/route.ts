@@ -13,7 +13,9 @@ import {
 } from "@/lib/service";
 import { serializeWeeklyService } from "@/lib/weekly-service-data";
 import { syncServiceReplacements } from "@/lib/service-replacements-server";
-import { baseServiceCategory } from "@/lib/statistics";
+import { toPlanningCandidates } from "@/lib/service-candidates";
+import { dutyWindow, useDutyTime, explainDutyDraw, DUTY_EXPLANATION_ACTION } from "@/lib/duty-fairness";
+import { readDutyWeeks } from "@/lib/duty-fairness-server";
 
 export const runtime = "nodejs";
 const inputSchema = z.object({ reference: z.iso.datetime().optional() });
@@ -27,20 +29,12 @@ export async function POST(request: Request) {
   try {
     const input = inputSchema.parse(await request.json());
     const prisma = getPrisma();
-    const [settings, members, history] = await Promise.all([
+    const [settings, members] = await Promise.all([
       prisma.settings.findUnique({ where: { id: "default" } }),
       prisma.member.findMany({
         include: {
           unavailability: true,
           recurringUnavailability: { where: { active: true } },
-        },
-      }),
-      prisma.weeklyServiceAssignment.findMany({
-        where: { service: { status: { in: ["CONFIRMED", "DRAFT"] } } },
-        select: {
-          memberId: true,
-          role: true,
-          service: { select: { weekStart: true, status: true } },
         },
       }),
     ]);
@@ -63,60 +57,13 @@ export async function POST(request: Request) {
           allowConsecutive: settings.allowConsecutive,
         }
       : DEFAULT_FAIRNESS_SETTINGS;
-    const interval = planningServiceWeek(
-      input.reference ? new Date(input.reference) : new Date(),
-      rules,
-    );
-    const relevantHistory = history.filter(
-        (item) => item.service.weekStart < interval.start && baseServiceCategory(item.service.status, item.service.weekStart, new Date()) !== null,
-      ),
-      previousStart = interval.start.getTime() - 7 * 86400000;
-    const candidates: Candidate[] = members.map((member) => {
-      const records = relevantHistory.filter(
-        (item) => item.memberId === member.id,
-      );
-      return {
-        id: member.id,
-        name: `${member.firstName} ${member.lastName === "—" ? "" : member.lastName}`.trim(),
-        active: member.active,
-        system: member.systemAccount,
-        reserveOnly: member.reserveOnly,
-        dt: member.dt,
-        medicalExam: member.medicalExamAt,
-        medicalValidUntil: member.medicalValidUntil,
-        roles: [
-          member.canCommand && "COMMANDER",
-          member.canDrive && "DRIVER",
-          member.canFight && "FIREFIGHTER",
-        ].filter(Boolean) as Role[],
-        serviceCount: records.length,
-        roleServiceCount: {
-          COMMANDER: records.filter((item) => item.role === "COMMANDER").length,
-          DRIVER: records.filter((item) => item.role === "DRIVER").length,
-          FIREFIGHTER: records.filter((item) => item.role === "FIREFIGHTER")
-            .length,
-        },
-        lastService: records.length
-          ? new Date(
-              Math.max(
-                ...records.map((item) => item.service.weekStart.getTime()),
-              ),
-            )
-          : null,
-        servedPreviousWeek: records.some(
-          (item) => item.service.weekStart.getTime() === previousStart,
-        ),
-        unavailable: member.unavailability.map((item) => ({
-          from: item.from,
-          to: item.to,
-        })),
-        recurringUnavailable: member.recurringUnavailability.map((item) => ({
-          anchorStart: item.anchorStart,
-          durationMinutes: item.durationMinutes,
-          intervalMinutes: item.intervalMinutes,
-        })),
-      };
-    });
+    const now = new Date();
+    const interval = planningServiceWeek(input.reference ? new Date(input.reference) : now, rules);
+    const weeks = await readDutyWeeks(dutyWindow(interval.start, rules), interval.start);
+    const recurring = new Map(members.map(member => [member.id, member.recurringUnavailability]));
+    const candidates: Candidate[] = useDutyTime(toPlanningCandidates(members, [], interval.start).map(candidate => ({
+      ...candidate, recurringUnavailable: recurring.get(candidate.id) ?? [],
+    })), weeks, interval.start, now, rules);
     const solved = solveWeeklyDraft(
       candidates,
       interval.start,
@@ -142,6 +89,7 @@ export async function POST(request: Request) {
       );
     }
     const { crew, replacements } = solved.plan;
+    const explanation = explainDutyDraw(crew, candidates, interval.start, interval.end, now, rules, fairness, solved.coverageDt ?? 0);
     const regeneration = await prisma.$transaction(async (tx) => {
       const existing = await tx.weeklyService.findUnique({
         where: { weekStart: interval.start },
@@ -225,6 +173,10 @@ export async function POST(request: Request) {
           actor: "Administrátor",
         },
       });
+      await tx.auditLog.create({ data: {
+        action: DUTY_EXPLANATION_ACTION, entity: "WeeklyService", entityId: service.id,
+        description: JSON.stringify(explanation), actor: "Systém",
+      } });
       return { serviceId: service.id, hasManualReplacements: safeManualReplacements.length > 0, discardedManualCount: manualReplacements.length - safeManualReplacements.length };
     });
     const { serviceId, discardedManualCount, hasManualReplacements } = regeneration;

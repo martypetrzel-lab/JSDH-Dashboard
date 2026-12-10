@@ -1,0 +1,55 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { dutyTimeByMember, dutyWindow, useDutyTime, explainDutyDraw, matchesDutyCrew, type DutyWeek } from "../lib/duty-fairness.ts";
+import { DEFAULT_SERVICE_SETTINGS, DEFAULT_FAIRNESS_SETTINGS, solveWeeklyDraft, type Candidate, type Role } from "../lib/service.ts";
+
+const dt = (s:string) => new Date(s);
+const h=3600000;
+const from=dt("2026-03-23T05:00Z");
+const next=dt("2026-03-30T04:00Z");
+const base = {id:"a",memberId:"vel",role:"COMMANDER"} as const;
+const shift = (hours:number) => new Date(+from+hours*h);
+const week = (overrides: Partial<DutyWeek> = {}): DutyWeek => ({status:"CONFIRMED",weekStart:from,weekEnd:next,assignments:[base],replacements:[],...overrides});
+const replacement = (id:string|null, start:number, stop:number, source="RECURRING", valid=true) => ({assignmentId:"a",replacementMemberId:id,from:shift(start),to:shift(stop),source,valid});
+test("12 kalendářních týdnů včetně změny času zachová 06:00 v ČR",()=>{
+  assert.equal(dutyWindow(next,DEFAULT_SERVICE_SETTINGS).toISOString(),"2026-01-05T05:00:00.000Z");
+  const history=dutyTimeByMember([week()],from,next,next,from);
+  assert.equal(history.get("vel")?.total,167*h);
+});
+test("záskok se odečte původnímu veliteli a připíše náhradníkovi v jeho zastoupené roli",()=>{
+  const result=dutyTimeByMember([week({replacements:[replacement("b",6,30)]})],from,next,next,from);
+  assert.equal(result.get("vel")?.total,143*h);
+  assert.equal(result.get("b")?.byRole.COMMANDER,24*h);
+  assert.equal(result.get("b")?.servedPreviousWeek,true);
+});
+test("ruční záskok přebije automatický a neobsazený interval nedává kredit",()=>{
+  const result=dutyTimeByMember([week({replacements:[replacement("b",0,10),replacement("c",2,4,"MANUAL"),replacement(null,5,8,"MANUAL",false)]})],from,shift(10),shift(10),from);
+  assert.equal(result.get("vel"),undefined);
+  assert.equal(result.get("b")?.total,5*h);
+  assert.equal(result.get("c")?.total,2*h);
+});
+test("budoucnost není odsloužená, starý návrh ani zrušená služba nejsou historií",()=>{
+  const result=dutyTimeByMember([week({status:"DRAFT"}),week({status:"CANCELLED"}),week({assignments:[{...base,memberId:"jiny"}]})],shift(2),shift(20),shift(10),from);
+  assert.equal(result.get("vel")?.total,0);
+  assert.equal(result.get("vel")?.projectedTotal,10*h);
+  assert.equal(result.get("jiny")?.total,8*h);
+  assert.equal(result.get("jiny")?.projectedTotal,10*h);
+});
+test("tentýž člověk ve dvou souběžných pozicích nedostane dvojí kredit",()=>{
+  const result=dutyTimeByMember([week({assignments:[base,{id:"b",role:"DRIVER",memberId:"vel"}]})],from,next,next,from);
+  assert.equal(result.get("vel")?.total,167*h);
+});
+const candidate=(id:string,role:Role,dt:boolean):Candidate=>({id,name:id,roles:[role],dt,active:true,system:false,reserveOnly:false,medicalExam:dtDate(),medicalValidUntil:dtDate(2028),serviceCount:0,lastService:null});
+function dtDate(year=2025){return new Date(Date.UTC(year,1,1));}
+test("výběr podle role upřednostní méně odsloužené hodiny; vysvětlení odpovídá uložené sestavě",()=>{
+  const start=next,end=dt("2026-04-06T04:00Z");
+  const list=useDutyTime([candidate("vel","COMMANDER",true),candidate("jiny","COMMANDER",true),candidate("st","DRIVER",true),candidate("h1","FIREFIGHTER",false),candidate("h2","FIREFIGHTER",false)],[week()],start,start,DEFAULT_SERVICE_SETTINGS);
+  const plan=solveWeeklyDraft(list,start,end,1,DEFAULT_FAIRNESS_SETTINGS,()=>0);
+  assert.equal(plan.plan?.crew[0].member.id,"jiny");
+  const report=explainDutyDraw(plan.plan!.crew,list,start,end,start,DEFAULT_SERVICE_SETTINGS,DEFAULT_FAIRNESS_SETTINGS,2);
+  assert.equal(report.rows[0].roleHours,0);
+  assert.equal(report.rows[0].eligibleCount,2);
+  const saved=report.rows.map(row=>({memberId:row.memberId,role:row.role}));
+  assert.equal(matchesDutyCrew(report,saved),true);
+  assert.equal(matchesDutyCrew(report,saved.map(row=>({...row,memberId:"other"}))),false);
+});
