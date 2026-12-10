@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
+import { DutyPeriodReportPanel } from './duty-period-report-panel';
 
 type Role='COMMANDER'|'DRIVER'|'FIREFIGHTER';
 type Detail={serviceId:string;from:string;to:string;role:Role};
@@ -13,7 +14,7 @@ const date=(value:string|null,withTime=false)=>value?new Intl.DateTimeFormat('cs
 const differenceLabel=(value:number)=>Math.abs(value)<.5?'Kolem průměru':value>0?`${value>=0?'+':''}${value.toFixed(1)} nad průměrem`:`${value.toFixed(1)} pod průměrem`;
 
 export function StatisticsModule(){
-  const now=new Date(),[year,setYear]=useState(now.getFullYear()),[month,setMonth]=useState(0),[memberState,setMemberState]=useState<'ALL'|'ACTIVE'|'INACTIVE'>('ALL'),[position,setPosition]=useState<'ALL'|Role>('ALL'),[sort,setSort]=useState('name'),[view,setView]=useState<'OVERVIEW'|'FAIRNESS'>('OVERVIEW'),[data,setData]=useState<StatisticsData|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState<string|null>(null),[expanded,setExpanded]=useState<string|null>(null);
+  const now=new Date(),[year,setYear]=useState(now.getFullYear()),[month,setMonth]=useState(0),[memberState,setMemberState]=useState<'ALL'|'ACTIVE'|'INACTIVE'>('ALL'),[position,setPosition]=useState<'ALL'|Role>('ALL'),[sort,setSort]=useState('name'),[view,setView]=useState<'OVERVIEW'|'FAIRNESS'|'REPORT'>('OVERVIEW'),[data,setData]=useState<StatisticsData|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState<string|null>(null),[expanded,setExpanded]=useState<string|null>(null);
   useEffect(()=>{const controller=new AbortController();fetch(`/api/statistics?year=${year}&month=${month}`,{signal:controller.signal}).then(async response=>{const body=await response.json();if(!response.ok)throw new Error(body.error);setError(null);setData(body)}).catch(reason=>{if(reason.name!=='AbortError')setError(reason instanceof Error?reason.message:'Statistiky se nepodařilo načíst.')}).finally(()=>setLoading(false));return()=>controller.abort()},[year,month]);
   const rows=useMemo(()=>{
     const filtered=(data?.rows??[]).filter(row=>(memberState==='ALL'||(memberState==='ACTIVE')===row.active)&&(position==='ALL'||row.servedRoles[position]+row.plannedRoles[position]>0));
@@ -21,14 +22,20 @@ export function StatisticsModule(){
   },[data,memberState,position,sort]);
   const years=Array.from({length:7},(_,index)=>now.getFullYear()-4+index);
   return <div className="module-stack statistics-module">
-    <div className="module-title"><div><span className="section-kicker">Skutečné služby a budoucí plán</span><h2>Statistiky</h2></div><div className="view-switch"><button className={view==='OVERVIEW'?'active':''} onClick={()=>setView('OVERVIEW')}>Přehled</button><button className={view==='FAIRNESS'?'active':''} onClick={()=>setView('FAIRNESS')}>Spravedlnost</button></div></div>
+    <div className="module-title"><div><span className="section-kicker">Skutečné služby a budoucí plán</span><h2>Statistiky</h2></div><div className="view-switch"><button className={view==='OVERVIEW'?'active':''} onClick={()=>setView('OVERVIEW')}>Přehled</button><button className={view==='FAIRNESS'?'active':''} onClick={()=>setView('FAIRNESS')}>Spravedlnost</button><button className={view==='REPORT'?'active':''} onClick={()=>setView('REPORT')}>Souhrn zprávy</button></div></div>
     <div className="statistics-summary">
       <article><span>Odsloužených služeb</span><strong>{data?.summary.servedServices??'—'}</strong></article>
       <article><span>Naplánovaných služeb</span><strong>{data?.summary.plannedServices??'—'}</strong></article>
       <article><span>Počet aktivních členů</span><strong>{data?.summary.activeMembers??'—'}</strong></article>
       <article><span>Největší rozdíl</span><strong>{data?.summary.largestDifference??'—'}</strong><small>{data?`${data.summary.minimumServices}–${data.summary.maximumServices} služeb`:''}</small></article>
     </div>
-    <article className="panel table-panel statistics-panel">
+    {view==='REPORT' ? <article className="panel statistics-panel">
+      <div className="filter-row statistics-filters">
+        <select aria-label="Rok souhrnu" value={year} onChange={event=>setYear(Number(event.target.value))}>{years.map(value=><option key={value} value={value}>Rok {value}</option>)}</select>
+        <select aria-label="Období souhrnu" value={month} onChange={event=>setMonth(Number(event.target.value))}>{months.map((label,index)=><option key={label} value={index}>{label}</option>)}</select>
+      </div>
+      <DutyPeriodReportPanel key={`${year}-${month}`} year={year} month={month}/>
+    </article> :     <article className="panel table-panel statistics-panel">
       <div className="filter-row statistics-filters">
         <select aria-label="Rok" value={year} onChange={event=>setYear(Number(event.target.value))}>{years.map(value=><option key={value} value={value}>Rok {value}</option>)}</select>
         <select aria-label="Období" value={month} onChange={event=>setMonth(Number(event.target.value))}>{months.map((label,index)=><option key={label} value={index}>{label}</option>)}</select>
@@ -41,7 +48,7 @@ export function StatisticsModule(){
         <div className="statistics-cards">{rows.map(row=><StatisticsCard key={row.id} row={row} expanded={expanded===row.id} onToggle={()=>setExpanded(value=>value===row.id?null:row.id)}/>)}</div>
         {!rows.length&&<div className="report-empty">Filtru neodpovídá žádný člen.</div>}
       </>}
-    </article>
+    </article>}
   </div>;
 }
 

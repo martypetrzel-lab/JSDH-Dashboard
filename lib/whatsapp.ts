@@ -33,7 +33,7 @@ const emoji = {
 
 export function buildWhatsAppMessage(crew: WhatsAppCrew) {
   const lines = [
-    `${crew.updated?`${emoji.alert} AKTUALIZACE TÝDENNÍ SLUŽBY`:`${emoji.fireEngine} JSDH NEHVIZDY – TÝDENNÍ SLUŽBA`}`,
+    crew.updated ? `${emoji.alert} *AKTUALIZACE TÝDENNÍ SLUŽBY*` : `${emoji.fireEngine} *JSDH NEHVIZDY | TÝDENNÍ SLUŽBA*`,
     '',
     `${emoji.calendar} ${crew.from} – ${crew.to}`,
     '',
@@ -42,13 +42,13 @@ export function buildWhatsAppMessage(crew: WhatsAppCrew) {
     `${emoji.firefighter} Hasič: ${crew.firefighters[0]}`,
     `${emoji.firefighter} Hasič: ${crew.firefighters[1]}`,
     '',
-    `${emoji.lungs} DT: ${crew.dt.join(', ')}`,
+    `${emoji.lungs} Nositelé DT ve službě: ${crew.dt.join(', ') || 'žádní uvedení'}`,
     '',
     `${emoji.check} Posádka 3+1 potvrzena.`,
   ];
   if(crew.replacements?.length){lines.push('',`${emoji.replacement} ZÁSKOKY`);let current='';for(const item of crew.replacements){if(item.originalName!==current){lines.push('',`${item.originalName}:`);current=item.originalName}lines.push(`${item.from}–${item.to} → ${item.replacementName}`)}}
   if (crew.obligations) {
-    lines.push('', `${emoji.warning} POVINNOSTI`);
+    lines.push('', `${emoji.warning} *POVINNOSTI*`);
     appendDtDuties(lines, crew.obligations.dt);
     appendDriverDuties(lines, crew.obligations.drivers, crew.obligations.monthLabel);
     appendMedicalDuties(lines, crew.obligations.medical);
@@ -57,29 +57,61 @@ export function buildWhatsAppMessage(crew: WhatsAppCrew) {
 }
 
 function appendDtDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligations']>['dt']) {
-  lines.push('', `${emoji.lungs} DT:`);
   const fulfilled=items.filter(item=>item.status==='ok'||item.status==='warning');
-  const invalid=items.filter(item=>item.status==='expired'||item.status==='missing');
-  if(!invalid.length){lines.push(`${emoji.check} Všichni členové mají DT splněno.`);return}
-  if(fulfilled.length){lines.push('',`${emoji.check} Splněno:`);for(const item of fulfilled)lines.push(bullet(`${item.name} – poslední ${formatDue(item.last!)}, další do ${formatDue(item.due!)}`))}
-  if(invalid.length){lines.push('',`${emoji.warning} Bez platného záznamu:`);for(const item of invalid)lines.push(bullet(item.status==='missing'?`${item.name} – bez záznamu`:`${item.name} – nesplněno, po termínu ${formatCzechDays(Math.abs(item.days??0))}`))}
+  const expired=items.filter(item=>item.status==='expired').sort((a,b)=>(a.days??0)-(b.days??0));
+  const missing=items.filter(item=>item.status==='missing');
+  lines.push('', `${emoji.lungs} *Kondice DT: ${fulfilled.length}/${items.length} splněno*`);
+  if(!items.length){lines.push('Žádní nositelé DT v evidenci.');return;}
+  if(fulfilled.length){
+    lines.push(`${emoji.check} Splněno:`);
+    for(const item of fulfilled){
+      const recorded=item.last ? `poslední ${formatDue(item.last)}` : 'datum posledního záznamu neuvedeno';
+      lines.push(bullet(`${item.name} – ${recorded}${item.due ? `, další do ${formatDue(item.due)}` : ''}`));
+    }
+  }
+  if(expired.length){
+    lines.push(`${emoji.warning} Po termínu:`);
+    for(const item of expired){
+      lines.push(bullet(`${item.name} – po termínu ${formatCzechDays(item.days??0)}${item.due ? ` (termín ${formatDue(item.due)})` : ''}`));
+    }
+  }
+  if(missing.length){
+    lines.push(`${emoji.warning} Bez záznamu:`,...missing.map(item=>bullet(`${item.name} – bez záznamu`)));
+  }
 }
 
 function appendDriverDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligations']>['drivers'],monthLabel:string) {
-  lines.push('',`${emoji.fireEngine} Kondiční jízdy – ${monthLabel}:`);
   const fulfilled=items.filter(item=>item.fulfilled),missing=items.filter(item=>!item.fulfilled);
-  if(!missing.length){lines.push(`${emoji.check} Všichni strojníci mají kondiční jízdu splněnou.`);return}
-  if(fulfilled.length){lines.push('',`${emoji.check} Splněno:`);for(const item of fulfilled){const vehicle=item.vehicle?`${item.vehicle}, `:'';lines.push(bullet(`${item.name} – ${vehicle}${formatDue(item.date!)}, další do ${formatDue(item.nextDue)}`))}}
-  if(missing.length){lines.push('',`${emoji.warning} Chybí:`);for(const item of missing)lines.push(bullet(item.name))}
+  lines.push('',`${emoji.fireEngine} *Kondiční jízdy – ${monthLabel}: ${fulfilled.length}/${items.length} splněno*`);
+  if(!items.length){lines.push('Žádní strojníci v evidenci.');return;}
+  const describe=(item:typeof items[number])=>{
+    const last=item.date ? `poslední jízda ${formatDue(item.date)}${item.vehicle ? ` (${item.vehicle})` : ''}` : 'poslední jízda bez záznamu';
+    return bullet(`${item.name} – ${last}, ${item.fulfilled ? 'další do' : 'splnit do'} ${formatDue(item.nextDue)}`);
+  };
+  if(fulfilled.length)lines.push(`${emoji.check} Splněno:`,...fulfilled.map(describe));
+  if(missing.length)lines.push(`${emoji.warning} Chybí:`,...missing.map(describe));
 }
 
 function appendMedicalDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligations']>['medical']) {
-  lines.push('',`${emoji.medical} Zdravotní prohlídky:`);
-  const expired=items.filter(item=>item.status==='expired'),warning=items.filter(item=>item.status==='warning'),missing=items.filter(item=>item.status==='missing');
-  if(!expired.length&&!warning.length&&!missing.length){lines.push(`${emoji.check} Všichni členové v pořádku.`);return}
-  if(expired.length){lines.push('',`${emoji.cross} Neplatné:`);for(const item of expired)lines.push(bullet(`${item.name} – neplatná ${formatCzechDays(Math.abs(item.days??0))}`))}
-  if(warning.length){lines.push('',`${emoji.warning} Blíží se konec platnosti:`);for(const item of warning)lines.push(bullet(`${item.name} – zbývá ${formatCzechDays(item.days??0)}`))}
-  if(missing.length){lines.push('',`${emoji.cross} Bez záznamu:`);for(const item of missing)lines.push(bullet(`${item.name} – bez záznamu`))}
+  const valid=items.filter(item=>item.status==='ok'||item.status==='warning').sort((a,b)=>(a.days??Infinity)-(b.days??Infinity));
+  const expired=items.filter(item=>item.status==='expired').sort((a,b)=>(a.days??0)-(b.days??0));
+  const missing=items.filter(item=>item.status==='missing');
+  const withinWindow=valid.filter(item=>item.status==='warning');
+  const upcoming=withinWindow.length ? withinWindow : valid.filter(item=>item.days===valid[0]?.days);
+  lines.push('', `${emoji.medical} *Zdravotní prohlídky: ${valid.length}/${items.length} platných*`);
+  if(!items.length){lines.push('Žádní členové v evidenci.');return;}
+  if(expired.length){
+    lines.push(`${emoji.cross} Po termínu:`);
+    for(const item of expired)lines.push(bullet(`${item.name} – po termínu ${formatCzechDays(item.days??0)}${item.validUntil ? ` (platila do ${formatDue(item.validUntil)})` : ''}`));
+  }
+  if(upcoming.length){
+    lines.push(`${emoji.warning} Nejbližší konce platnosti:`);
+    for(const item of upcoming){
+      const remaining=item.days===0 ? 'končí dnes' : `zbývá ${formatCzechDays(item.days??0)}`;
+      lines.push(bullet(`${item.name} – ${remaining}${item.validUntil ? ` (do ${formatDue(item.validUntil)})` : ''}`));
+    }
+  }
+  if(missing.length)lines.push(`${emoji.cross} Bez záznamu:`,...missing.map(item=>bullet(`${item.name} – bez záznamu`)));
 }
 
 function bullet(value:string){return`${emoji.bullet} ${value}`}
