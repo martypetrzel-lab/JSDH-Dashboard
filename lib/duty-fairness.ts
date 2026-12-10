@@ -1,4 +1,4 @@
-import { baseCrewEligibility, nextServiceWeek, previousServiceStart, solveWeeklyDraft, type CrewRotation, type Assignment, type Candidate, type FairnessSettings, type Role, type ServiceTimeSettings } from "./service.ts";
+import { adjacentDutyRoleRepeats, baseCrewEligibility, nextServiceWeek, previousServiceStart, solveWeeklyDraft, type CrewRotation, type Assignment, type Candidate, type FairnessSettings, type Role, type ServiceTimeSettings } from "./service.ts";
 
 export const DUTY_WEEKS = 12;
 export const DUTY_EXPLANATION_ACTION = "WEEK_DRAW_FAIRNESS_V1";
@@ -79,7 +79,7 @@ export function useDutyTime(candidates: Candidate[], weeks: DutyWeek[], start: D
   });
 }
 const toHours = (ms: number) => ms/HOUR;
-export function explainDutyDraw(crew: Assignment[], candidates: Candidate[], start: Date, end: Date, now: Date, settings: ServiceTimeSettings, fairness: FairnessSettings, coveredDt: number, repeatedMembers: number | null = null) {
+export function explainDutyDraw(crew: Assignment[], candidates: Candidate[], start: Date, end: Date, now: Date, settings: ServiceTimeSettings, fairness: FairnessSettings, coveredDt: number, repeatedMembers: number | null = null, rotation?:CrewRotation) {
   return {
     version: 1 as const,
     windowFrom: dutyWindow(start,settings).toISOString(),
@@ -87,6 +87,10 @@ export function explainDutyDraw(crew: Assignment[], candidates: Candidate[], sta
     targetDt: Math.max(2, settings.minimumDt),
     coveredDt,
     repeatedMembers,
+    keyRoleRepeats:crew.filter(item=>item.role!=="FIREFIGHTER").map(item=>({
+      role:item.role,
+      neighbours:rotation?adjacentDutyRoleRepeats(item.role,item.member.id,rotation):0,
+    })).filter(item=>item.neighbours>0),
     considerRole: fairness.considerRole,
     considerTotal: fairness.considerTotal,
     rows: crew.map(({member,role}) => {
@@ -113,14 +117,20 @@ export function rotationHorizon(start: Date, settings: ServiceTimeSettings) {
 }
 
 export function dutyAdjacentCrews(weeks:DutyWeek[], start:Date, settings:ServiceTimeSettings):CrewRotation {
-  const at=(date:Date)=>weeks.find(item=>item.status!=="CANCELLED" && +item.weekStart===+date)?.assignments.map(item=>item.memberId);
-  return {previous:at(previousServiceStart(start,settings)),next:at(nextServiceWeek(start,settings).start)};
+  const at=(date:Date)=>weeks.find(item=>item.status!=="CANCELLED" && +item.weekStart===+date)?.assignments;
+  const previous=at(previousServiceStart(start,settings)),next=at(nextServiceWeek(start,settings).start);
+  const roles=(items:typeof previous)=>items ? {
+    COMMANDER:items.find(item=>item.role==="COMMANDER")?.memberId,
+    DRIVER:items.find(item=>item.role==="DRIVER")?.memberId,
+  } : undefined;
+  return {previous:previous?.map(item=>item.memberId),next:next?.map(item=>item.memberId),previousRoles:roles(previous),nextRoles:roles(next)};
 }
 
 export function planRotatingDutyWeek(base:Candidate[], weeks:DutyWeek[], interval:{start:Date;end:Date}, now:Date, rules:ServiceTimeSettings, fairness:FairnessSettings, random=Math.random) {
   const candidates=useDutyTime(base,weeks,interval.start,now,rules);
-  const solved=solveWeeklyDraft(candidates,interval.start,interval.end,rules.minimumDt,fairness,random,dutyAdjacentCrews(weeks,interval.start,rules));
-  return {...solved, explanation:solved.plan ? explainDutyDraw(solved.plan.crew,candidates,interval.start,interval.end,now,rules,fairness,solved.coverageDt??0,solved.repeatedMembers):null};
+  const rotation=dutyAdjacentCrews(weeks,interval.start,rules);
+  const solved=solveWeeklyDraft(candidates,interval.start,interval.end,rules.minimumDt,fairness,random,rotation);
+  return {...solved, explanation:solved.plan ? explainDutyDraw(solved.plan.crew,candidates,interval.start,interval.end,now,rules,fairness,solved.coverageDt??0,solved.repeatedMembers,rotation):null};
 }
 
 export function draftDutyWeek(interval:{start:Date;end:Date}, plan:NonNullable<ReturnType<typeof solveWeeklyDraft>["plan"]>):DutyWeek {

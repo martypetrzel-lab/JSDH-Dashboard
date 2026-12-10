@@ -1136,7 +1136,16 @@ export function planCoveredSegments(
   return { diagnostic, replacements };
 }
 
-export type CrewRotation = { previous?: readonly string[]; next?: readonly string[] };
+type KeyDutyRole = "COMMANDER" | "DRIVER";
+type KeyRoleHolders = Partial<Record<KeyDutyRole,string>>;
+export type CrewRotation = { previous?: readonly string[]; next?: readonly string[]; previousRoles?: KeyRoleHolders; nextRoles?: KeyRoleHolders };
+export function adjacentDutyRoleRepeats(role:Role,id:string,rotation:CrewRotation) {
+  return role==="FIREFIGHTER" ? 0 : Number(rotation.previousRoles?.[role]===id)+Number(rotation.nextRoles?.[role]===id);
+}
+function adjacentDutyRoleCost(role:Role,id:string,rotation:CrewRotation) {
+  // Avoid repeating a commander first, then a driver. There are at most two neighbouring drivers.
+  return adjacentDutyRoleRepeats(role,id,rotation)*(role==="COMMANDER"?3:1);
+}
 export const rotationBlockedMessage = "Jinou plně pokrytou čtveřici se nepodařilo sestavit. Stejná posádka jako v sousedním týdnu se automaticky neuložila.";
 const completeRoster = (ids?: readonly string[]) => ids?.length === 4 && new Set(ids).size === 4 ? new Set(ids) : null;
 export function repeatsAdjacentCrew(ids: readonly string[], rotation: CrewRotation) {
@@ -1145,7 +1154,7 @@ export function repeatsAdjacentCrew(ids: readonly string[], rotation: CrewRotati
     return set && ids.length === 4 && new Set(ids).size === 4 && ids.every(id=>set.has(id));
   });
 }
-type RotationConstraint = { rotation: CrewRotation; maxPrevious: number };
+type RotationConstraint = { rotation: CrewRotation; maxPrevious: number; maxRoleCost: number };
 export function solveCoveredWeek(
   candidates: Candidate[],
   start: Date,
@@ -1162,7 +1171,7 @@ export function solveCoveredWeek(
     fallback: CoveredWeekPlan | null = null,
     lastDiagnostic: CoverageDiagnostic | null = null;
   const previous = completeRoster(constraint?.rotation.previous);
-  const search = (index: number, repeatedSoFar = 0) => {
+  const search = (index: number, repeatedSoFar = 0, repeatedRoleCost = 0) => {
     if (solution) return;
     if (index === roles.length) {
       if (constraint && repeatsAdjacentCrew(picked.map(item=>item.member.id), constraint.rotation)) return;
@@ -1207,7 +1216,8 @@ export function solveCoveredWeek(
       );
     for (const member of pool) {
       const repeated = repeatedSoFar + Number(previous?.has(member.id) ?? false);
-      if (constraint && repeated > constraint.maxPrevious) continue;
+      const roleCost=repeatedRoleCost+(constraint?adjacentDutyRoleCost(role,member.id,constraint.rotation):0);
+      if (constraint && (repeated > constraint.maxPrevious || roleCost>constraint.maxRoleCost)) continue;
       used.add(member.id);
       picked.push({
         role,
@@ -1215,7 +1225,7 @@ export function solveCoveredWeek(
         mode: "AUTO",
         assignmentId: `${role}-${index}`,
       });
-      search(index + 1, repeated);
+      search(index + 1, repeated, roleCost);
       picked.pop();
       used.delete(member.id);
       if (solution) return;
@@ -1268,19 +1278,26 @@ export function solveWeeklyDraft(
   const targetDt = Math.max(2, configuredMinimumDt);
   const previous = completeRoster(rotation?.previous);
   const next = completeRoster(rotation?.next);
-  const constrained = !!(previous || next) && !!rotation;
+  const constrained = !!rotation && !!(previous || next || rotation.previousRoles || rotation.nextRoles);
   let unavailable: ReturnType<typeof solveCoveredWeek> = { plan: null, diagnostic: null };
   const maxDt = Math.min(targetDt, candidates.filter(candidate=>candidate.dt&&candidate.active&&!candidate.reserveOnly&&!candidate.system).length);
+  // Only test costs that an eligible pair can actually produce.
+  const possibleCosts=(role:KeyDutyRole)=>new Set(candidates.filter(person=>baseCrewEligibility(person,role,start,end).eligible)
+    .map(person=>rotation?adjacentDutyRoleCost(role,person.id,rotation):0));
+  const commanders=possibleCosts("COMMANDER"), drivers=possibleCosts("DRIVER");
+  const limits=[...new Set([...commanders].flatMap(c=>[...drivers].map(d=>c+d)))].sort((a,b)=>a-b);
   for (let required=maxDt; required>=0; required--) {
-    // At the best available DT coverage, prefer the fewest repeated base members.
-    const reuseLimits = previous ? [0,1,2,3] : [4];
-    for (const maxPrevious of reuseLimits) {
-      const result = solveCoveredWeek(candidates,start,end,required,fairness,random,constrained ? {rotation,maxPrevious} : undefined);
-      if (result.plan && !result.diagnostic) {
-        const repeatedMembers = previous ? result.plan.crew.filter(item=>previous.has(item.member.id)).length : null;
-        return { ...result, coverageDt: required, dtWarning: required<targetDt?dtShortageWarning(targetDt,required):null, repeatedMembers, rotationBlocked:false };
+    // At equal DT, rotate key roles first, then minimise repeated crew members as a whole.
+    for(const maxRoleCost of limits.length?limits:[0]){
+      const reuseLimits = previous ? [0,1,2,3] : [4];
+      for (const maxPrevious of reuseLimits) {
+        const result = solveCoveredWeek(candidates,start,end,required,fairness,random,constrained ? {rotation,maxPrevious,maxRoleCost} : undefined);
+        if (result.plan && !result.diagnostic) {
+          const repeatedMembers = previous ? result.plan.crew.filter(item=>previous.has(item.member.id)).length : null;
+          return { ...result, coverageDt: required, dtWarning: required<targetDt?dtShortageWarning(targetDt,required):null, repeatedMembers, rotationBlocked:false };
+        }
+        if (!unavailable.diagnostic && result.diagnostic) unavailable = {plan:null,diagnostic:result.diagnostic};
       }
-      if (!unavailable.diagnostic && result.diagnostic) unavailable = {plan:null,diagnostic:result.diagnostic};
     }
   }
   // Distinguish a real rotation collision from an uncovered week even without the rule.

@@ -30,6 +30,8 @@ const expectedPositions = new Set([
 ]);
 const roleLabel = (role: string) =>
   role === 'COMMANDER' ? 'Velitel' : role === 'DRIVER' ? 'Strojník' : 'Hasič';
+const hasRolePermission = (member: {canCommand:boolean;canDrive:boolean;canFight:boolean},role:string) =>
+  role==='COMMANDER' ? member.canCommand : role==='DRIVER' ? member.canDrive : member.canFight;
 const memberName = (member: { firstName: string; lastName: string }) =>
   `${member.firstName} ${member.lastName === '—' ? '' : member.lastName}`.trim();
 
@@ -53,6 +55,7 @@ export async function PATCH(
           include: { member: true },
           orderBy: [{ role: 'asc' }, { slot: 'asc' }],
         },
+        replacements:{where:{source:'MANUAL',valid:true},include:{replacementMember:true}},
       },
     });
     if (!service)
@@ -108,12 +111,7 @@ export async function PATCH(
       if (!saved) throw new Error('Člen základní posádky nebyl nalezen.');
       if (saved.member.systemAccount)
         throw new Error('Systémový účet nelze použít v posádce.');
-      const permitted =
-        item.role === 'COMMANDER'
-          ? saved.member.canCommand
-          : item.role === 'DRIVER'
-            ? saved.member.canDrive
-            : saved.member.canFight;
+      const permitted=hasRolePermission(saved.member,item.role);
       return { ...item, saved, name: memberName(saved.member), permitted };
     });
     const changes = proposed.filter(
@@ -131,22 +129,19 @@ export async function PATCH(
         (item) =>
           `${item.name} nemá standardní oprávnění ${roleLabel(item.role)}.`,
       );
-    const requiresConfirmedAcknowledgement =
-      service.status === 'CONFIRMED' && !input.confirmedServiceAcknowledged;
-    const requiresRoleOverride =
-      warnings.length > 0 && !input.forceManualOverride;
-    if (requiresConfirmedAcknowledgement || requiresRoleOverride) {
-      return NextResponse.json(
-        {
-          requiresOverrideConfirmation: true,
-          requiresConfirmedAcknowledgement,
-          warning: requiresConfirmedAcknowledgement
-            ? 'Měníte funkce v již potvrzené službě. Pokračovat?'
-            : 'Vybraná funkce neodpovídá standardnímu oprávnění člena.',
-          warnings,
-        },
-        { status: 409 },
-      );
+    for(const item of changes){
+      if(item.role===item.saved.role)continue;
+      for(const row of service.replacements.filter(row=>row.assignmentId===item.saved.id)){
+        if(!row.replacementMember || !hasRolePermission(row.replacementMember,item.role))
+          warnings.push(`Záskok u člena ${item.name} nemá oprávnění pro funkci ${roleLabel(item.role)}. Nejdřív upravte záskok.`);
+      }
+    }
+    if (warnings.length)
+      return NextResponse.json({error:warnings.join(" "),warnings},{status:422});
+    const requiresConfirmedAcknowledgement = service.status === 'CONFIRMED' && !input.confirmedServiceAcknowledged;
+    if (requiresConfirmedAcknowledgement) {
+      return NextResponse.json({requiresOverrideConfirmation:true,requiresConfirmedAcknowledgement,
+        warning:'Měníte funkce v již potvrzené službě. Pokračovat?',warnings},{status:409});
     }
 
     const description =

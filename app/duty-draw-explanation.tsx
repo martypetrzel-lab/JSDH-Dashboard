@@ -26,7 +26,8 @@ export function DutyDrawExplanation({ service, timezone }: { service: DashboardS
     : <>
       <p>Záznam z losování: hodiny podle potvrzených rozpisů a záskoků od {date(result.windowFrom)} do {date(result.recordedThrough)}. Nejde o evidenci fyzické docházky.</p>
       <p>Nejdřív musí být obsazené povinné role a pokryté výpadky. Pokrytí DT při losování: {result.coveredDt}/{result.targetDt}. {result.considerRole && result.considerTotal ? "Přednost mají menší hodiny v dané roli, potom menší hodiny celkem." : result.considerRole ? "Přednost mají menší hodiny v dané roli." : result.considerTotal ? "Přednost mají menší hodiny celkem." : "Porovnání hodin je v nastavení vypnuté."} Budoucí plánované hodiny se používají jen při shodě v odsloužených hodinách, pokud se hodiny porovnávají.</p>
-      {typeof result.repeatedMembers==="number"&&<p>Střídání posádky: z minulého týdne zůstává {result.repeatedMembers} ze 4 členů. Při stejném pokrytí DT se hledá co nejmenší opakování; celá stejná čtveřice se nelosuje.</p>}
+      {typeof result.repeatedMembers==="number"&&<p>Střídání posádky: z minulého týdne zůstává {result.repeatedMembers} ze 4 členů. Při stejném pokrytí DT se nejdřív střídá velitel a strojník, pak ostatní členové. Celá stejná čtveřice se nelosuje.</p>}
+      {!!result.keyRoleRepeats?.length&&<p>{result.keyRoleRepeats.map(item=>item.role==="COMMANDER"?"Velitel":"Strojník").join(" a ")} zůstává i v sousedním týdnu: při stejném pokrytí služby a DT se nepodařilo sestavit kombinaci s menším opakováním klíčových funkcí.</p>}
       <ul>{result.rows.map(row=>{
         const member=service.crew.find(person=>person.memberId===row.memberId && person.roleKey===row.role);
         if (!member) return null;
