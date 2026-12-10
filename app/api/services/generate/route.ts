@@ -7,15 +7,14 @@ import {
   DEFAULT_SERVICE_SETTINGS,
   formatServiceDateTime,
   planningServiceWeek,
-  solveWeeklyDraft,
-  type Candidate,
+  rotationBlockedMessage,
   type Role,
 } from "@/lib/service";
 import { serializeWeeklyService } from "@/lib/weekly-service-data";
 import { syncServiceReplacements } from "@/lib/service-replacements-server";
 import { toPlanningCandidates } from "@/lib/service-candidates";
-import { dutyWindow, useDutyTime, explainDutyDraw, DUTY_EXPLANATION_ACTION } from "@/lib/duty-fairness";
-import { readDutyWeeks } from "@/lib/duty-fairness-server";
+import { dutyWindow, planRotatingDutyWeek, rotationHorizon, DUTY_EXPLANATION_ACTION } from "@/lib/duty-fairness";
+import { assertDifferentNeighbourCrew, readDutyWeeks } from "@/lib/duty-fairness-server";
 
 export const runtime = "nodejs";
 const inputSchema = z.object({ reference: z.iso.datetime().optional() });
@@ -59,19 +58,10 @@ export async function POST(request: Request) {
       : DEFAULT_FAIRNESS_SETTINGS;
     const now = new Date();
     const interval = planningServiceWeek(input.reference ? new Date(input.reference) : now, rules);
-    const weeks = await readDutyWeeks(dutyWindow(interval.start, rules), interval.start);
+    const weeks = await readDutyWeeks(dutyWindow(interval.start, rules), rotationHorizon(interval.start,rules));
     const recurring = new Map(members.map(member => [member.id, member.recurringUnavailability]));
-    const candidates: Candidate[] = useDutyTime(toPlanningCandidates(members, [], interval.start).map(candidate => ({
-      ...candidate, recurringUnavailable: recurring.get(candidate.id) ?? [],
-    })), weeks, interval.start, now, rules);
-    const solved = solveWeeklyDraft(
-      candidates,
-      interval.start,
-      interval.end,
-      rules.minimumDt,
-      fairness,
-      Math.random,
-    );
+    const base=toPlanningCandidates(members,[],interval.start).map(candidate=>({...candidate,recurringUnavailable:recurring.get(candidate.id)??[]}));
+    const solved=planRotatingDutyWeek(base,weeks,interval,now,rules,fairness);
     if (!solved.plan) {
       const diagnostic = solved.diagnostic,
         role =
@@ -84,13 +74,14 @@ export async function POST(request: Request) {
           ? `\n\nKritický interval:\n${formatServiceDateTime(diagnostic.from, rules.timezone)} → ${formatServiceDateTime(diagnostic.to, rules.timezone)}\n\nChybí:\n${role}\n\nVhodných dostupných kandidátů: ${diagnostic.availableCandidates}`
           : "";
       return NextResponse.json(
-        { error: `Týden nelze kompletně pokrýt.${detail}` },
+        { error: solved.rotationBlocked ? rotationBlockedMessage : `Týden nelze kompletně pokrýt.${detail}` },
         { status: 422 },
       );
     }
     const { crew, replacements } = solved.plan;
-    const explanation = explainDutyDraw(crew, candidates, interval.start, interval.end, now, rules, fairness, solved.coverageDt ?? 0);
+    const explanation = solved.explanation!;
     const regeneration = await prisma.$transaction(async (tx) => {
+      await assertDifferentNeighbourCrew(tx,interval.start,rules,crew.map(item=>item.member.id));
       const existing = await tx.weeklyService.findUnique({
         where: { weekStart: interval.start },
       });
@@ -178,7 +169,7 @@ export async function POST(request: Request) {
         description: JSON.stringify(explanation), actor: "Systém",
       } });
       return { serviceId: service.id, hasManualReplacements: safeManualReplacements.length > 0, discardedManualCount: manualReplacements.length - safeManualReplacements.length };
-    });
+    },{isolationLevel:"Serializable"});
     const { serviceId, discardedManualCount, hasManualReplacements } = regeneration;
     if (hasManualReplacements) await syncServiceReplacements(serviceId, solved.coverageDt ?? undefined);
     const service = await prisma.weeklyService.findUniqueOrThrow({

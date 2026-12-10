@@ -2,6 +2,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import { previewReplacement } from "./replacement-preview";
 import { getPrisma } from "./prisma";
 import { DEFAULT_SERVICE_SETTINGS, eligibility, getReplacementAvailability, intervalsOverlap, manualReplacementOverrideAllowed, replacementCandidates, weightedPick, type Assignment, type Candidate, type ReplacementBlockingInterval, type Role } from "./service";
+import { readDutyWeeks } from "./duty-fairness-server";
+import { dutyWindow, useDutyTime } from "./duty-fairness";
 import { toPlanningCandidates } from "./service-candidates";
 
 export async function prepareEmergencyReplacement(
@@ -35,6 +37,9 @@ export async function prepareEmergencyReplacement(
     ...candidate,
     recurringUnavailable: members.find((member) => member.id === candidate.id)?.recurringUnavailability.map((rule) => ({ anchorStart: rule.anchorStart, durationMinutes: rule.durationMinutes, intervalMinutes: rule.intervalMinutes })) ?? [],
   }));
+  const fairRules=settings??DEFAULT_SERVICE_SETTINGS;
+  const workload = strict ? useDutyTime(candidates,await readDutyWeeks(dutyWindow(service.weekStart,fairRules),service.weekStart,db),service.weekStart,new Date(),fairRules) : candidates;
+  const byId=new Map(workload.map(member=>[member.id,member]));
   const assignments: Assignment[] = service.assignments.map((item) => ({ role: item.role as Role, member: candidates.find((candidate) => candidate.id === item.memberId)!, mode: item.selectionMode }));
   const index = service.assignments.findIndex((item) => item.id === assignmentId);
   const busyIds = new Set(service.replacements.filter((item) => item.id !== ignoreReplacementId && item.replacementMemberId && intervalsOverlap(item.from, item.to, from, to)).map((item) => item.replacementMemberId!));
@@ -63,7 +68,11 @@ export async function prepareEmergencyReplacement(
   }).sort((left, right) => Number(right.eligible) - Number(left.eligible) || left.name.localeCompare(right.name, "cs"));
 
   if (strict) {
-    options.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(!!a.preview?.warning)-Number(!!b.preview?.warning));
+    const role=assignment.role;
+    options.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(!!a.preview?.warning)-Number(!!b.preview?.warning)||
+      (settings?.considerRole===false?0:(byId.get(a.id)?.roleServiceCount?.[role]??0)-(byId.get(b.id)?.roleServiceCount?.[role]??0))||
+      (settings?.considerTotal===false?0:(byId.get(a.id)?.serviceCount??0)-(byId.get(b.id)?.serviceCount??0)));
+
   }
   let selected: Candidate | null;
   if (requestedMemberId) {

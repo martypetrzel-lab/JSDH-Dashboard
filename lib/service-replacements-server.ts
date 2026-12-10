@@ -7,25 +7,25 @@ import {
   type Role,
 } from "./service";
 import { toPlanningCandidates } from "./service-candidates";
+import { dutyWindow, useDutyTime } from "./duty-fairness";
+import { readDutyWeeks } from "./duty-fairness-server";
 
 /** Rebuild only interval replacements; never rearrange the base crew. */
 export async function syncServiceReplacements(serviceId: string, proposalMinimumDt?: number) {
   const prisma = getPrisma();
-  const [service, settings, members, history] = await Promise.all([
+  const [service, settings, members] = await Promise.all([
     prisma.weeklyService.findUnique({
       where: { id: serviceId },
       include: { assignments: true, replacements: { where: { source: "MANUAL" } } },
     }),
     prisma.settings.findUnique({ where: { id: "default" } }),
     prisma.member.findMany({ include: { unavailability: true, recurringUnavailability: { where: { active: true } } } }),
-    prisma.weeklyServiceAssignment.findMany({
-      where: { service: { status: { in: ["CONFIRMED", "DRAFT"] } } },
-      select: { memberId: true, role: true, service: { select: { weekStart: true, status: true } } },
-    }),
   ]);
   if (!service) throw new Error("Služba nebyla nalezena.");
 
-  const candidates = toPlanningCandidates(members, history, service.weekStart).map((candidate) => ({
+  const rules=settings??DEFAULT_SERVICE_SETTINGS;
+  const history=await readDutyWeeks(dutyWindow(service.weekStart,rules),service.weekStart);
+  const candidates = useDutyTime(toPlanningCandidates(members, [], service.weekStart),history,service.weekStart,new Date(),rules).map((candidate) => ({
     ...candidate,
     unavailable: [
       ...(candidate.unavailable ?? []),
