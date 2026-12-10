@@ -40,6 +40,7 @@ import {
   servicesFromWeek,
   shouldCreateMonthDraft,
   solveCoveredWeek,
+  solveWeeklyDraft,
   suggestReplacement,
   validateCrew,
   validateServiceForConfirmation,
@@ -944,7 +945,7 @@ test("člověk z minulého týdne může být znovu použit, protože opakován�
 });
 test("coverage solver nemění férově vybranou základní posádku kvůli pracovní směně", () => {
   const bad = base("v-spatny", ["COMMANDER"]),
-    good = base("v-dobry", ["COMMANDER", "FIREFIGHTER"], true);
+    good = base("v-dobry", ["COMMANDER"], true);
   bad.recurringUnavailable = [
     {
       anchorStart: new Date("2026-09-08T04:00:00Z"),
@@ -956,7 +957,7 @@ test("coverage solver nemění férově vybranou základní posádku kvůli prac
     [
       bad,
       good,
-      base("s", ["DRIVER"]),
+      base("s", ["DRIVER"], true),
       base("h1", ["FIREFIGHTER"]),
       base("h2", ["FIREFIGHTER"]),
     ],
@@ -967,6 +968,7 @@ test("coverage solver nemění férově vybranou základní posádku kvůli prac
     () => 0,
   );
   assert.ok(result.plan);
+  assert.equal(result.diagnostic, null);
   assert.equal(
     result.plan!.crew.find((item) => item.role === "COMMANDER")?.member.id,
     "v-spatny",
@@ -1326,4 +1328,80 @@ test("částečná recurring směna nevyřadí člena z base crew", () => {
   const member = base("recurring-cast", ["FIREFIGHTER"]);
   member.recurringUnavailable = [{ anchorStart: new Date("2026-09-24T04:00:00Z"), durationMinutes: 1440, intervalMinutes: 5760 }];
   assert.equal(baseCrewEligibility(member, "FIREFIGHTER", septemberWeek.start, septemberWeek.end).eligible, true);
+});
+
+test("DT je podmínka posádky: s DT strojníkem se střídají rovnoměrně hasiči s DT i bez DT", () => {
+  const members = [
+    base("velitel-bez-dt", ["COMMANDER"]),
+    base("strojnik-dt", ["DRIVER"], true),
+    base("h1-dt", ["FIREFIGHTER"], true),
+    base("h2-dt", ["FIREFIGHTER"], true),
+    base("h1-bez-dt", ["FIREFIGHTER"]),
+    base("h2-bez-dt", ["FIREFIGHTER"]),
+  ];
+  const intervals = Array.from({ length: 8 }, (_, offset) => ({
+    start: new Date(week.start.getTime() + offset * 7 * 86400000),
+    end: new Date(week.end.getTime() + offset * 7 * 86400000),
+  }));
+  const schedule = planWeeksSequentially(intervals, members, [], {
+    ...DEFAULT_SERVICE_SETTINGS,
+    ...DEFAULT_FAIRNESS_SETTINGS,
+  }, () => 0);
+  assert.equal(schedule.planned.length, 8);
+  for (const firefighter of members.slice(2)) {
+    assert.equal(schedule.planned.filter((entry) => entry.crew.some((item) => item.member.id === firefighter.id)).length, 4);
+  }
+  for (const entry of schedule.planned) assert.ok(validateCrew(entry.crew, 1).valid);
+});
+
+test("dostupný velitel bez DT dostane přednost před sestavou s nevyřešeným záskokem", () => {
+  const t = (day: number) => new Date(Date.UTC(2026, 8, day, 4));
+  const lessServed = base("velitel-vypadek", ["COMMANDER"]);
+  lessServed.unavailable = [{ from: t(9), to: t(11) }];
+  const firstCover = { ...base("velitel-bez-dt", ["COMMANDER"]), serviceCount: 1, unavailable: [{ from: t(10), to: t(11) }] };
+  const lastCover = { ...base("velitel-zaskok", ["COMMANDER"]), serviceCount: 2, unavailable: [{ from: t(9), to: t(10) }] };
+  const result = solveCoveredWeek([
+    lessServed, firstCover, lastCover, base("strojnik-dt", ["DRIVER"], true),
+    base("h1", ["FIREFIGHTER"]), base("h2", ["FIREFIGHTER"]),
+  ], week.start, week.end, 1, DEFAULT_FAIRNESS_SETTINGS, () => 0);
+  assert.equal(result.diagnostic, null);
+  assert.equal(result.plan?.crew[0].member.id, firstCover.id);
+  assert.equal(result.plan?.replacements[0]?.replacementMemberId, lastCover.id);
+});
+
+test("návrh s 0 či 1 DT zůstane úplnou posádkou 3+1 a má varování", () => {
+  for (const count of [0, 1, 2]) {
+    const members = [
+      base("v", ["COMMANDER"], count >= 1),
+      base("s", ["DRIVER"], count >= 2),
+      base("h1", ["FIREFIGHTER"]),
+      base("h2", ["FIREFIGHTER"]),
+    ];
+    const result = solveWeeklyDraft(members, week.start, week.end, 1, DEFAULT_FAIRNESS_SETTINGS, () => 0);
+    assert.deepEqual(result.plan?.crew.map((item) => item.role), ["COMMANDER", "DRIVER", "FIREFIGHTER", "FIREFIGHTER"]);
+    if (count < 2) assert.match(result.dtWarning ?? "", new RegExp(`DT ${count}/2`));
+    else assert.equal(result.dtWarning, null);
+  }
+});
+
+test("návrh bez velitele nebo strojníka nevznikne ani při nouzovém výběru bez DT", () => {
+  const members = [base("v", ["COMMANDER"]), base("s", ["DRIVER"]), base("h1", ["FIREFIGHTER"]), base("h2", ["FIREFIGHTER"])];
+  for (const missing of ["v", "s"]) {
+    assert.equal(solveWeeklyDraft(members.filter((member) => member.id !== missing), week.start, week.end).plan, null);
+  }
+  members[0].unavailable = [{ from: new Date("2026-09-10T08:00:00Z"), to: new Date("2026-09-10T09:00:00Z") }];
+  const absence = solveWeeklyDraft(members, week.start, week.end);
+  assert.equal(absence.plan, null);
+  assert.equal(absence.diagnostic?.missingRole, "COMMANDER");
+});
+
+test("dva současné záskoky bez DT se nesmí vydávat za splnění limitu", () => {
+  const absent = [{ from: new Date("2026-09-10T08:00:00Z"), to: new Date("2026-09-10T09:00:00Z") }];
+  const commander = { ...base("v-dt", ["COMMANDER"], true), unavailable: absent };
+  const driver = { ...base("s-dt", ["DRIVER"], true), unavailable: absent };
+  const crew = [commander, driver, base("nv", ["COMMANDER"]), base("ns", ["DRIVER"]), base("h1", ["FIREFIGHTER"]), base("h2", ["FIREFIGHTER"])];
+  const result = solveWeeklyDraft(crew, week.start, week.end, 1, DEFAULT_FAIRNESS_SETTINGS, () => 0);
+  assert.ok(result.plan);
+  assert.equal(result.coverageDt, 0);
+  assert.match(result.dtWarning ?? "", /DT 0\/2/);
 });

@@ -9,7 +9,7 @@ import {
 import { toPlanningCandidates } from "./service-candidates";
 
 /** Rebuild only interval replacements; never rearrange the base crew. */
-export async function syncServiceReplacements(serviceId: string) {
+export async function syncServiceReplacements(serviceId: string, proposalMinimumDt?: number) {
   const prisma = getPrisma();
   const [service, settings, members, history] = await Promise.all([
     prisma.weeklyService.findUnique({
@@ -50,7 +50,7 @@ export async function syncServiceReplacements(serviceId: string) {
     candidates,
     service.weekStart,
     service.weekEnd,
-    settings?.minimumDt ?? DEFAULT_SERVICE_SETTINGS.minimumDt,
+    (service.status === "DRAFT" ? proposalMinimumDt : undefined) ?? settings?.minimumDt ?? DEFAULT_SERVICE_SETTINGS.minimumDt,
   );
   const automatic = coverage.replacements.flatMap((item) => {
     let remaining = [{ from: item.from, to: item.to }];

@@ -60,6 +60,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       include: { originalMember: true },
       orderBy: [{ from: 'asc' }, { role: 'asc' }],
     });
+    if (unresolved.some((item) => item.role === 'COMMANDER' || item.role === 'DRIVER')) {
+      return NextResponse.json({ error: 'Službu nelze potvrdit: v některém intervalu chybí velitel nebo strojník.' }, { status: 422 });
+    }
     if (unresolved.length && !input.allowUnresolvedReplacements) {
       return NextResponse.json({
         requiresOverrideConfirmation: true,

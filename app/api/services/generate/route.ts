@@ -7,7 +7,7 @@ import {
   DEFAULT_SERVICE_SETTINGS,
   formatServiceDateTime,
   planningServiceWeek,
-  solveCoveredWeek,
+  solveWeeklyDraft,
   type Candidate,
   type Role,
 } from "@/lib/service";
@@ -117,7 +117,7 @@ export async function POST(request: Request) {
         })),
       };
     });
-    const solved = solveCoveredWeek(
+    const solved = solveWeeklyDraft(
       candidates,
       interval.start,
       interval.end,
@@ -141,11 +141,13 @@ export async function POST(request: Request) {
         { status: 422 },
       );
     }
-    const { crew } = solved.plan;
+    const { crew, replacements } = solved.plan;
     const regeneration = await prisma.$transaction(async (tx) => {
       const existing = await tx.weeklyService.findUnique({
         where: { weekStart: interval.start },
       });
+      if (existing?.status === "CONFIRMED" && solved.dtWarning)
+        throw new Error("Potvrzenou službu nelze nahradit návrhem s nižším pokrytím DT.");
       if (existing?.status === "CANCELLED")
         throw new Error("Zrušenou službu nelze přelosovat.");
       const manualReplacements = existing ? await tx.serviceReplacement.findMany({
@@ -155,13 +157,15 @@ export async function POST(request: Request) {
       const service = existing
         ? await tx.weeklyService.update({
             where: { id: existing.id },
-            data: { weekEnd: interval.end, needsCrewChange: false, crewIssue: null },
+            data: { weekEnd: interval.end, needsCrewChange: Boolean(solved.dtWarning), crewIssue: solved.dtWarning },
           })
         : await tx.weeklyService.create({
             data: {
               weekStart: interval.start,
               weekEnd: interval.end,
               status: "DRAFT",
+              needsCrewChange: Boolean(solved.dtWarning),
+              crewIssue: solved.dtWarning,
             },
           });
       await tx.serviceReplacement.deleteMany({
@@ -202,19 +206,29 @@ export async function POST(request: Request) {
         await tx.serviceReplacement.createMany({
           data: safeManualReplacements,
         });
+      // Save the covered plan selected by the solver, not a second random draw.
+      if (!safeManualReplacements.length && replacements.length)
+        await tx.serviceReplacement.createMany({
+          data: replacements.map((item) => ({
+            ...item,
+            serviceId: service.id,
+            assignmentId: assignmentIdsByMemberRole.get(`${item.originalMemberId}:${item.role}`)!,
+            source: "RECURRING",
+          })),
+        });
       await tx.auditLog.create({
         data: {
           action: existing ? "SERVICE_REROLLED" : "WEEK_DRAFT_CREATED",
           entity: "WeeklyService",
           entityId: service.id,
-          description: `Týdenní posádka byla automaticky ${existing ? "přelosována" : "vytvořena"}; stav: ${service.status}.${solved.diagnostic ? " 1 interval vyžaduje ruční záskok." : ""}`,
+          description: `Týdenní posádka byla automaticky ${existing ? "přelosována" : "vytvořena"}; stav: ${service.status}.${solved.dtWarning ? " " + solved.dtWarning : ""}`,
           actor: "Administrátor",
         },
       });
-      return { serviceId: service.id, discardedManualCount: manualReplacements.length - safeManualReplacements.length };
+      return { serviceId: service.id, hasManualReplacements: safeManualReplacements.length > 0, discardedManualCount: manualReplacements.length - safeManualReplacements.length };
     });
-    const { serviceId, discardedManualCount } = regeneration;
-    await syncServiceReplacements(serviceId);
+    const { serviceId, discardedManualCount, hasManualReplacements } = regeneration;
+    if (hasManualReplacements) await syncServiceReplacements(serviceId, solved.coverageDt ?? undefined);
     const service = await prisma.weeklyService.findUniqueOrThrow({
       where: { id: serviceId },
       include: {
@@ -228,7 +242,7 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({
       service: serializeWeeklyService(service),
-      warning: discardedManualCount ? `${discardedManualCount} ruční záskok nebylo možné zachovat, protože jeho původní člen již není na stejné pozici.` : null,
+      warning: [solved.dtWarning, discardedManualCount ? `${discardedManualCount} ruční záskok nebylo možné zachovat, protože jeho původní člen již není na stejné pozici.` : null].filter(Boolean).join(" ") || null,
     });
   } catch (error) {
     return NextResponse.json(
