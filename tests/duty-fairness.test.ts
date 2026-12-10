@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dutyTimeByMember, dutyWindow, useDutyTime, explainDutyDraw, matchesDutyCrew, type DutyWeek } from "../lib/duty-fairness.ts";
+import { planRotatingDutyWeek, dutyTimeByMember, dutyWindow, useDutyTime, explainDutyDraw, matchesDutyCrew, type DutyWeek } from "../lib/duty-fairness.ts";
 import { DEFAULT_SERVICE_SETTINGS, DEFAULT_FAIRNESS_SETTINGS, solveWeeklyDraft, type Candidate, type Role } from "../lib/service.ts";
 
 const dt = (s:string) => new Date(s);
@@ -52,4 +52,29 @@ test("výběr podle role upřednostní méně odsloužené hodiny; vysvětlení 
   const saved=report.rows.map(row=>({memberId:row.memberId,role:row.role}));
   assert.equal(matchesDutyCrew(report,saved),true);
   assert.equal(matchesDutyCrew(report,saved.map(row=>({...row,memberId:"other"}))),false);
+});
+
+test("opravdová hlavní služba se počítá v plném rozsahu; záskok neovlivní historii ani plán",()=>{
+  const first=week({replacements:[replacement("b",0,160),replacement(null,160,167,"MANUAL",false)]});
+  const baseCandidates=[candidate("vel","COMMANDER",true),candidate("b","COMMANDER",true)];
+  const result=useDutyTime(baseCandidates,[first],next,shift(48),DEFAULT_SERVICE_SETTINGS,"primary");
+  assert.equal(result[0].roleServiceCount?.COMMANDER,48*h);
+  assert.equal(result[0].plannedRoleTime?.COMMANDER,119*h);
+  assert.equal(result[0].servedPreviousWeek,true);
+  assert.equal(result[1].serviceCount,0);
+  assert.equal(result[1].plannedServiceTime,0);
+  assert.equal(result[1].servedPreviousWeek,false);
+  assert.equal(result[1].lastService,null);
+});
+
+test("po týdnu v záskoku může strojník dostat hlavní službu, i když původní strojník měl záskok na celou dobu",()=>{
+  const end=dt("2026-04-06T04:00Z");
+  const history=week({assignments:[{...base,memberId:"a",role:"DRIVER"}],replacements:[replacement("b",0,167)]});
+  const members=[candidate("a","DRIVER",true),candidate("b","DRIVER",true),candidate("c","COMMANDER",true),candidate("h1","FIREFIGHTER",false),candidate("h2","FIREFIGHTER",false)];
+  const later=dt("2026-04-13T04:00Z");
+  const noise=week({weekStart:next,weekEnd:end,assignments:[],replacements:[]});
+  const result=planRotatingDutyWeek(members,[history,noise],{start:end,end:later},end,DEFAULT_SERVICE_SETTINGS,DEFAULT_FAIRNESS_SETTINGS,()=>0);
+  assert.equal(result.plan?.crew.find(item=>item.role==="DRIVER")?.member.id,"b");
+  assert.equal(result.explanation?.basis,"primary");
+  assert.equal(result.explanation?.rows.find(item=>item.role==="DRIVER")?.roleHours,0);
 });

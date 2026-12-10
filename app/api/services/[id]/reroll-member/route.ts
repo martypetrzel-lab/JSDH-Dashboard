@@ -29,7 +29,7 @@ export async function POST(request:Request,context:{params:Promise<{id:string}>}
     const rules=settings??DEFAULT_SERVICE_SETTINGS, {weekStart,weekEnd}=service, changed=service.assignments[index];
     const weeks=await readDutyWeeks(dutyWindow(weekStart,rules),rotationHorizon(weekStart,rules));
     const rotation=dutyAdjacentCrews(weeks,weekStart,rules),previous=new Set(rotation.previous);
-    const candidates=useDutyTime(toPlanningCandidates(members,[],weekStart).map(m=>({...m,recurringUnavailable:members.find(person=>person.id===m.id)?.recurringUnavailability??[]})),weeks,weekStart,new Date(),rules);
+    const candidates=useDutyTime(toPlanningCandidates(members,[],weekStart).map(m=>({...m,recurringUnavailable:members.find(person=>person.id===m.id)?.recurringUnavailability??[]})),weeks,weekStart,new Date(),rules,"primary");
     const assignments:Assignment[]=service.assignments.map(item=>({role:item.role,member:candidates.find(member=>member.id===item.memberId)!,mode:item.selectionMode}));
     const floor=service.status==="CONFIRMED"?Math.max(2,rules.minimumDt):rules.minimumDt;
     const valid=replacementCandidates(assignments,index,candidates,weekStart,weekEnd,floor)
@@ -38,7 +38,9 @@ export async function POST(request:Request,context:{params:Promise<{id:string}>}
       .map(candidate=>({candidate,tie:settings?.fairDraw===false?0:Math.random()}))
       .sort((a,b)=>adjacentDutyRoleRepeats(input.role,a.candidate.id,rotation)-adjacentDutyRoleRepeats(input.role,b.candidate.id,rotation)||Number(previous.has(a.candidate.id))-Number(previous.has(b.candidate.id))||
         (settings?.considerRole===false?0:(a.candidate.roleServiceCount?.[input.role]??0)-(b.candidate.roleServiceCount?.[input.role]??0))||
-        (settings?.considerTotal===false?0:a.candidate.serviceCount-b.candidate.serviceCount)||a.tie-b.tie);
+        (settings?.considerTotal===false?0:a.candidate.serviceCount-b.candidate.serviceCount)||
+        (settings?.considerRole===false?0:(a.candidate.plannedRoleTime?.[input.role]??0)-(b.candidate.plannedRoleTime?.[input.role]??0))||
+        (settings?.considerTotal===false?0:(a.candidate.plannedServiceTime??0)-(b.candidate.plannedServiceTime??0))||a.tie-b.tie);
     const replacement=valid[0]?.candidate;
     if(!replacement)return NextResponse.json({error:"Pro tuto pozici není dostupná obměna, která zachová pravidla posádky a nezopakuje čtveřici ze sousedního týdne. Zkuste navrhnout celou posádku nebo plán upravte ručně."},{status:422});
     await prisma.$transaction(async tx=>{
