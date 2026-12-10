@@ -69,8 +69,11 @@ export function dutyWindow(start: Date, settings: ServiceTimeSettings) {
   return previousServiceStart(start, settings, DUTY_WEEKS);
 }
 
-export function useDutyTime(candidates: Candidate[], weeks: DutyWeek[], start: Date, now: Date, settings: ServiceTimeSettings): Candidate[] {
-  const data = dutyTimeByMember(weeks, dutyWindow(start, settings), start, now, previousServiceStart(start, settings));
+export function useDutyTime(candidates: Candidate[], weeks: DutyWeek[], start: Date, now: Date, settings: ServiceTimeSettings, basis: "effective" | "primary" = "effective"): Candidate[] {
+  // For drawing the main crew, a substitute is neither a primary assignment
+  // nor a reason to take credit away from the listed primary member.
+  const countedWeeks = basis === "primary" ? weeks.map(week => ({ ...week, replacements: [] })) : weeks;
+  const data = dutyTimeByMember(countedWeeks, dutyWindow(start, settings), start, now, previousServiceStart(start, settings));
   return candidates.map((candidate) => {
     const row = data.get(candidate.id);
     return { ...candidate, serviceCount: row?.total ?? 0, roleServiceCount: row?.byRole ?? zeroRoles(),
@@ -79,9 +82,10 @@ export function useDutyTime(candidates: Candidate[], weeks: DutyWeek[], start: D
   });
 }
 const toHours = (ms: number) => ms/HOUR;
-export function explainDutyDraw(crew: Assignment[], candidates: Candidate[], start: Date, end: Date, now: Date, settings: ServiceTimeSettings, fairness: FairnessSettings, coveredDt: number, repeatedMembers: number | null = null, rotation?:CrewRotation) {
+export function explainDutyDraw(crew: Assignment[], candidates: Candidate[], start: Date, end: Date, now: Date, settings: ServiceTimeSettings, fairness: FairnessSettings, coveredDt: number, repeatedMembers: number | null = null, rotation?:CrewRotation, basis?: "primary") {
   return {
     version: 1 as const,
+    basis,
     windowFrom: dutyWindow(start,settings).toISOString(),
     recordedThrough: new Date(Math.min(+now,+start)).toISOString(),
     targetDt: Math.max(2, settings.minimumDt),
@@ -127,10 +131,10 @@ export function dutyAdjacentCrews(weeks:DutyWeek[], start:Date, settings:Service
 }
 
 export function planRotatingDutyWeek(base:Candidate[], weeks:DutyWeek[], interval:{start:Date;end:Date}, now:Date, rules:ServiceTimeSettings, fairness:FairnessSettings, random=Math.random) {
-  const candidates=useDutyTime(base,weeks,interval.start,now,rules);
+  const candidates=useDutyTime(base,weeks,interval.start,now,rules,"primary");
   const rotation=dutyAdjacentCrews(weeks,interval.start,rules);
   const solved=solveWeeklyDraft(candidates,interval.start,interval.end,rules.minimumDt,fairness,random,rotation);
-  return {...solved, explanation:solved.plan ? explainDutyDraw(solved.plan.crew,candidates,interval.start,interval.end,now,rules,fairness,solved.coverageDt??0,solved.repeatedMembers,rotation):null};
+  return {...solved, explanation:solved.plan ? explainDutyDraw(solved.plan.crew,candidates,interval.start,interval.end,now,rules,fairness,solved.coverageDt??0,solved.repeatedMembers,rotation,"primary"):null};
 }
 
 export function draftDutyWeek(interval:{start:Date;end:Date}, plan:NonNullable<ReturnType<typeof solveWeeklyDraft>["plan"]>):DutyWeek {
