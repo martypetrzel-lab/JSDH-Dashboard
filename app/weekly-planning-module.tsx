@@ -155,7 +155,7 @@ export function WeeklyPlanningModule({
   const [futureRequiresConfirmation, setFutureRequiresConfirmation] =
     useState(false);
   const memberOptions = useMemo(
-    () => members.map((item) => ({ id: item[5], name: item[0] })),
+    () => members.map((item) => ({ id: item[5], name: item[0], permissions: item[3].split(" · ") })),
     [members],
   );
   const publish = (next: DashboardService | null) => {
@@ -1027,7 +1027,7 @@ type WeekCardProps = {
   service: DashboardService;
   settings: ServiceTimeSettings;
   busy: boolean;
-  members: { id: string; name: string }[];
+  members: { id: string; name: string; permissions: string[] }[];
   updated: boolean;
   startInEdit: boolean;
   onDetail?: () => void;
@@ -1128,6 +1128,9 @@ function WeekCard({
     { role: "FIREFIGHTER" as const, slot: 1, label: "Hasič 1" },
     { role: "FIREFIGHTER" as const, slot: 2, label: "Hasič 2" },
   ];
+  const rolePermitted=(role:"COMMANDER"|"DRIVER"|"FIREFIGHTER",memberId:string)=>members.some(member=>member.id===memberId &&
+    member.permissions.includes(role==="COMMANDER"?"Velitel":role==="DRIVER"?"Strojník":"Hasič"));
+  const disallowedRole=rolePositions.find(position=>!rolePermitted(position.role,roleDraft[key(position.role,position.slot)]));
   const openRoleDialog = () => {
     setRoleDraft(Object.fromEntries(service.crew.map((item) => [key(item.roleKey, item.slot), item.memberId])));
     setRoleConfirmation(null);
@@ -1142,7 +1145,7 @@ function WeekCard({
   };
   const submitRoleChange = async (forceManualOverride = false, confirmedServiceAcknowledged = false) => {
     const assignments = rolePositions.map((position) => ({ role: position.role, slot: position.slot, memberId: roleDraft[key(position.role, position.slot)] }));
-    if (assignments.some((item) => !item.memberId) || new Set(assignments.map((item) => item.memberId)).size !== 4) return;
+    if (assignments.some((item) => !item.memberId || !rolePermitted(item.role,item.memberId)) || new Set(assignments.map((item) => item.memberId)).size !== 4) return;
     const result = await onSaveRoles(assignments, forceManualOverride, confirmedServiceAcknowledged);
     if (result.ok) { setRoleConfirmation(null); setRoleDialogOpen(false); }
     else if (result.requiresConfirmation) setRoleConfirmation({ confirmedService: Boolean(result.requiresConfirmedAcknowledgement), warnings: result.warnings ?? [] });
@@ -1692,14 +1695,15 @@ function WeekCard({
               <label key={key(position.role, position.slot)}>
                 {position.label}
                 <select value={roleDraft[key(position.role, position.slot)] ?? ""} onChange={(event) => chooseRoleMember(key(position.role, position.slot), event.target.value)}>
-                  {service.crew.map((member) => <option key={member.memberId} value={member.memberId}>{member.name}</option>)}
+                  {service.crew.filter(member=>rolePermitted(position.role,member.memberId)||roleDraft[key(position.role,position.slot)]===member.memberId).map((member) => <option key={member.memberId} value={member.memberId} disabled={!rolePermitted(position.role,member.memberId)}>{member.name}</option>)}
                 </select>
               </label>
             ))}
           </div>
+          {disallowedRole&&<p className="planning-error">Pro pozici {disallowedRole.label} musí mít vybraný člen příslušné oprávnění.</p>}
           <DialogFooter>
             <Button variant="outline" onClick={() => setRoleDialogOpen(false)}>Zrušit</Button>
-            <Button className="primary-action compact" disabled={busy} onClick={() => void submitRoleChange()}>Uložit rozdělení</Button>
+            <Button className="primary-action compact" disabled={busy || !!disallowedRole} onClick={() => void submitRoleChange()}>Uložit rozdělení</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAdminApi } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
-import { DEFAULT_SERVICE_SETTINGS, getReplacementAvailability, replacementCandidates, repeatsAdjacentCrew, type Assignment } from "@/lib/service";
+import { adjacentDutyRoleRepeats, DEFAULT_SERVICE_SETTINGS, getReplacementAvailability, replacementCandidates, repeatsAdjacentCrew, type Assignment } from "@/lib/service";
 import { toPlanningCandidates } from "@/lib/service-candidates";
 import { serializeWeeklyService } from "@/lib/weekly-service-data";
 import { refreshHardUnavailabilityForMembers } from "@/lib/service-availability-server";
@@ -36,7 +36,7 @@ export async function POST(request:Request,context:{params:Promise<{id:string}>}
       .filter(candidate=>getReplacementAvailability(candidate,weekStart,weekEnd).available)
       .filter(candidate=>!repeatsAdjacentCrew(service.assignments.map((item,i)=>i===index?candidate.id:item.memberId),rotation))
       .map(candidate=>({candidate,tie:settings?.fairDraw===false?0:Math.random()}))
-      .sort((a,b)=>Number(previous.has(a.candidate.id))-Number(previous.has(b.candidate.id))||
+      .sort((a,b)=>adjacentDutyRoleRepeats(input.role,a.candidate.id,rotation)-adjacentDutyRoleRepeats(input.role,b.candidate.id,rotation)||Number(previous.has(a.candidate.id))-Number(previous.has(b.candidate.id))||
         (settings?.considerRole===false?0:(a.candidate.roleServiceCount?.[input.role]??0)-(b.candidate.roleServiceCount?.[input.role]??0))||
         (settings?.considerTotal===false?0:a.candidate.serviceCount-b.candidate.serviceCount)||a.tie-b.tie);
     const replacement=valid[0]?.candidate;
