@@ -8,14 +8,13 @@ import {
   formatServiceDateTime,
   serviceWeeksForMonth,
   shouldCreateMonthDraft,
-  solveWeeklyDraft,
-  type Candidate,
+  rotationBlockedMessage,
   type Role,
 } from "@/lib/service";
 import { toPlanningCandidates } from "@/lib/service-candidates";
 import { serializeWeeklyService } from "@/lib/weekly-service-data";
-import { dutyWindow, useDutyTime, explainDutyDraw, DUTY_EXPLANATION_ACTION, type DutyWeek } from "@/lib/duty-fairness";
-import { readDutyWeeks } from "@/lib/duty-fairness-server";
+import { dutyWindow, draftDutyWeek, planRotatingDutyWeek, rotationHorizon, DUTY_EXPLANATION_ACTION, type DutyWeek } from "@/lib/duty-fairness";
+import { assertDifferentNeighbourCrew, readDutyWeeks } from "@/lib/duty-fairness-server";
 
 export const runtime = "nodejs";
 const schema = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) });
@@ -64,7 +63,7 @@ export async function POST(request: Request) {
       }),
       now = new Date(),
       history: DutyWeek[] = intervals.length
-        ? await readDutyWeeks(dutyWindow(intervals[0].start, rules), intervals.at(-1)!.start)
+        ? await readDutyWeeks(dutyWindow(intervals[0].start, rules), rotationHorizon(intervals.at(-1)!.start,rules))
         : [],
       createdIds: string[] = [],
       errors: { from: string; error: string }[] = [];
@@ -73,29 +72,10 @@ export async function POST(request: Request) {
         (item) => item.weekStart.getTime() === interval.start.getTime(),
       );
       if (!shouldCreateMonthDraft(saved?.status ?? null)) continue;
-      const candidates: Candidate[] = useDutyTime(toPlanningCandidates(
-        members,
-        [],
-        interval.start,
-      ).map((candidate) => ({
-        ...candidate,
-        recurringUnavailable:
-          members
-            .find((member) => member.id === candidate.id)
-            ?.recurringUnavailability.map((item) => ({
-              anchorStart: item.anchorStart,
-              durationMinutes: item.durationMinutes,
-              intervalMinutes: item.intervalMinutes,
-            })) ?? [],
-      })), history, interval.start, now, rules);
-      const solved = solveWeeklyDraft(
-        candidates,
-        interval.start,
-        interval.end,
-        rules.minimumDt,
-        fairness,
-        Math.random,
-      );
+      const base = toPlanningCandidates(members,[],interval.start).map(candidate=>({...candidate,
+        recurringUnavailable:members.find(member=>member.id===candidate.id)?.recurringUnavailability??[],
+      }));
+      const solved=planRotatingDutyWeek(base,history,interval,now,rules,fairness);
       if (!solved.plan) {
         const diagnostic = solved.diagnostic,
           role =
@@ -106,15 +86,16 @@ export async function POST(request: Request) {
                 : "Hasič";
         errors.push({
           from: interval.start.toISOString(),
-          error: diagnostic
+          error: solved.rotationBlocked ? rotationBlockedMessage : diagnostic
             ? `Týden nelze kompletně pokrýt. Kritický interval: ${formatServiceDateTime(diagnostic.from, rules.timezone)} → ${formatServiceDateTime(diagnostic.to, rules.timezone)}. Chybí: ${role}. Vhodných dostupných kandidátů: ${diagnostic.availableCandidates}.`
             : "Týden nelze kompletně pokrýt.",
         });
         continue;
       }
       const plan = solved.plan;
-      const explanation = explainDutyDraw(plan.crew, candidates, interval.start, interval.end, now, rules, fairness, solved.coverageDt ?? 0);
+      const explanation=solved.explanation!;
       const id = await prisma.$transaction(async (tx) => {
+        await assertDifferentNeighbourCrew(tx,interval.start,rules,plan.crew.map(item=>item.member.id));
         const service = await tx.weeklyService.create({
             data: {
               weekStart: interval.start,
@@ -166,13 +147,9 @@ export async function POST(request: Request) {
           description: JSON.stringify(explanation), actor: "Systém",
         } });
         return service.id;
-      });
+      },{isolationLevel:"Serializable"});
       createdIds.push(id);
-      history.push({
-        status: "DRAFT", weekStart: interval.start, weekEnd: interval.end,
-        assignments: plan.crew.map(item => ({ id: item.assignmentId, memberId: item.member.id, role: item.role })),
-        replacements: plan.replacements.map(item => ({ ...item, source: "RECURRING" })),
-      });
+      history.push(draftDutyWeek(interval,plan));
     }
     await prisma.auditLog.create({
       data: {

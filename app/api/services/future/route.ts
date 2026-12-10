@@ -6,17 +6,19 @@ import {
   DEFAULT_FAIRNESS_SETTINGS,
   DEFAULT_SERVICE_SETTINGS,
   formatServiceDateTime,
-  planWeeksSequentially,
+  rotationBlockedMessage,
   serviceDeletionAuditDescription,
   serviceMonthKey,
   serviceWeek,
   serviceWeeksForMonth,
   type Candidate,
+  type CoveredWeekPlan,
   type Role,
 } from "@/lib/service";
 import { serializeWeeklyService } from "@/lib/weekly-service-data";
-import { syncServiceReplacements } from "@/lib/service-replacements-server";
-import { baseServiceCategory } from "@/lib/statistics";
+import { toPlanningCandidates } from "@/lib/service-candidates";
+import { dutyWindow, draftDutyWeek, planRotatingDutyWeek, rotationHorizon, DUTY_EXPLANATION_ACTION, type DutyExplanation, type DutyWeek } from "@/lib/duty-fairness";
+import { assertDifferentNeighbourCrew, readDutyWeeks } from "@/lib/duty-fairness-server";
 
 export const runtime = "nodejs";
 const schema = z.object({
@@ -39,7 +41,7 @@ export async function POST(request: Request) {
     const input = schema.parse(await request.json()),
       from = new Date(input.from),
       prisma = getPrisma();
-    const [settings, members, allServices, allHistory] = await Promise.all([
+    const [settings, members, allServices] = await Promise.all([
       prisma.settings.findUnique({ where: { id: "default" } }),
       prisma.member.findMany({
         include: {
@@ -57,14 +59,6 @@ export async function POST(request: Request) {
           replacements: { select: { id: true } },
         },
         orderBy: { weekStart: "asc" },
-      }),
-      prisma.weeklyServiceAssignment.findMany({
-        where: { service: { status: { in: ["DRAFT", "CONFIRMED"] } } },
-        select: {
-          memberId: true,
-          role: true,
-          service: { select: { weekStart: true, status: true } },
-        },
       }),
     ]);
     const rules = settings
@@ -148,71 +142,32 @@ export async function POST(request: Request) {
         { error: "Od zvoleného týdne nejsou žádné služby k přegenerování." },
         { status: 404 },
       );
-    const history = allHistory
-      .filter((item) => item.service.weekStart < from && baseServiceCategory(item.service.status, item.service.weekStart, new Date()) !== null)
-      .map((item) => ({
-        memberId: item.memberId,
-        role: item.role as Role,
-        weekStart: item.service.weekStart,
-      }));
-    const candidates: Candidate[] = members.map((member) => ({
-      id: member.id,
-      name: `${member.firstName} ${member.lastName === "—" ? "" : member.lastName}`.trim(),
-      active: member.active,
-      system: member.systemAccount,
-      reserveOnly: member.reserveOnly,
-      dt: member.dt,
-      medicalExam: member.medicalExamAt,
-      medicalValidUntil: member.medicalValidUntil,
-      roles: [
-        member.canCommand && "COMMANDER",
-        member.canDrive && "DRIVER",
-        member.canFight && "FIREFIGHTER",
-      ].filter(Boolean) as Role[],
-      serviceCount: 0,
-      lastService: null,
-      unavailable: member.unavailability.map((item) => ({
-        from: item.from,
-        to: item.to,
-      })),
-      recurringUnavailable: member.recurringUnavailability.map((item) => ({
-        anchorStart: item.anchorStart,
-        durationMinutes: item.durationMinutes,
-        intervalMinutes: item.intervalMinutes,
-      })),
-    }));
-    const planned = planWeeksSequentially(
-      intervals,
-      candidates,
-      history,
-      { ...rules, ...fairness },
-      Math.random,
-    );
-    if (planned.failed) {
-      const diagnostic = planned.diagnostic,
-        role =
-          diagnostic?.missingRole === "COMMANDER"
-            ? "Velitel"
-            : diagnostic?.missingRole === "DRIVER"
-              ? "Strojník"
-              : "Hasič";
-      return NextResponse.json(
-        {
-          error: diagnostic
-            ? `Týden nelze kompletně pokrýt. Kritický interval: ${formatServiceDateTime(diagnostic.from, rules.timezone)} → ${formatServiceDateTime(diagnostic.to, rules.timezone)}. Chybí: ${role}. Vhodných dostupných kandidátů: ${diagnostic.availableCandidates}.`
-            : "Týden nelze kompletně pokrýt.",
-        },
-        { status: 422 },
-      );
+    const now=new Date();
+    const replacing=new Set(targets.map(item=>+item.weekStart));
+    const history:DutyWeek[]=(await readDutyWeeks(dutyWindow(intervals[0].start,rules),rotationHorizon(intervals.at(-1)!.start,rules)))
+      .filter(item=>!replacing.has(+item.weekStart));
+    const recurring=new Map(members.map(member=>[member.id,member.recurringUnavailability]));
+    const people:Candidate[]=toPlanningCandidates(members,[],intervals[0].start).map(person=>({...person,recurringUnavailable:recurring.get(person.id)??[]}));
+    const planned:(CoveredWeekPlan & {start:Date;end:Date;explanation:DutyExplanation;dtWarning:string|null})[]=[];
+    for(const interval of intervals){
+      const solved=planRotatingDutyWeek(people,history,interval,now,rules,fairness);
+      if(!solved.plan){
+        const d=solved.diagnostic,role=d?.missingRole==="COMMANDER"?"velitel":d?.missingRole==="DRIVER"?"strojník":"hasič";
+        const detail=d?` Kritický interval: ${formatServiceDateTime(d.from,rules.timezone)} → ${formatServiceDateTime(d.to,rules.timezone)}; chybí ${role}.`:"";
+        return NextResponse.json({error:`${formatServiceDateTime(interval.start,rules.timezone)}: ${solved.rotationBlocked?rotationBlockedMessage:"Týden nelze kompletně pokrýt."+detail} Původní služby zůstaly beze změny.`},{status:422});
+      }
+      planned.push({...interval,...solved.plan,explanation:solved.explanation!,dtWarning:solved.dtWarning});
+      history.push(draftDutyWeek(interval,solved.plan));
     }
     await prisma.$transaction(async (tx) => {
       if (auditRows.length) await tx.auditLog.createMany({ data: auditRows });
       await tx.weeklyService.deleteMany({
         where: { id: { in: targets.map((item) => item.id) } },
       });
-      for (const item of planned.planned) {
+      for (const item of planned) {
+        await assertDifferentNeighbourCrew(tx,item.start,rules,item.crew.map(slot=>slot.member.id));
         const service = await tx.weeklyService.create({
-            data: { weekStart: item.start, weekEnd: item.end, status: "DRAFT" },
+            data: { weekStart: item.start, weekEnd: item.end, status: "DRAFT", needsCrewChange: Boolean(item.dtWarning), crewIssue: item.dtWarning },
           }),
           slots = new Map<Role, number>(),
           assignmentIds = new Map<string, string>();
@@ -242,19 +197,18 @@ export async function POST(request: Request) {
               source: "RECURRING",
             })),
           });
+        await tx.auditLog.create({data:{action:DUTY_EXPLANATION_ACTION,entity:"WeeklyService",entityId:service.id,description:JSON.stringify(item.explanation),actor:"Systém"}});
       }
       await tx.auditLog.create({
         data: {
           action: "SERVICE_RANGE_REGENERATED",
           entity: "WeeklyService",
           entityId: input.from,
-          description: `Služby od ${input.from} byly znovu vypočteny z aktuálních dat; počet týdnů: ${planned.planned.length}.`,
+          description: `Služby od ${input.from} byly znovu vypočteny z aktuálních dat; počet týdnů: ${planned.length}.`,
           actor: "Administrátor",
         },
       });
-    });
-    const regeneratedIds = await prisma.weeklyService.findMany({ where: { weekStart: { in: planned.planned.map((item) => item.start) } }, select: { id: true } });
-    await Promise.all(regeneratedIds.map((item) => syncServiceReplacements(item.id)));
+    },{isolationLevel:"Serializable",timeout:30000});
     const services = await prisma.weeklyService.findMany({
       where: { weekStart: { in: intervals.map((item) => item.start) } },
       include: {

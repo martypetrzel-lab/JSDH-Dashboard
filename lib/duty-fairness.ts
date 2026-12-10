@@ -1,4 +1,4 @@
-import { baseCrewEligibility, previousServiceStart, type Assignment, type Candidate, type FairnessSettings, type Role, type ServiceTimeSettings } from "./service.ts";
+import { baseCrewEligibility, nextServiceWeek, previousServiceStart, solveWeeklyDraft, type CrewRotation, type Assignment, type Candidate, type FairnessSettings, type Role, type ServiceTimeSettings } from "./service.ts";
 
 export const DUTY_WEEKS = 12;
 export const DUTY_EXPLANATION_ACTION = "WEEK_DRAW_FAIRNESS_V1";
@@ -79,13 +79,14 @@ export function useDutyTime(candidates: Candidate[], weeks: DutyWeek[], start: D
   });
 }
 const toHours = (ms: number) => ms/HOUR;
-export function explainDutyDraw(crew: Assignment[], candidates: Candidate[], start: Date, end: Date, now: Date, settings: ServiceTimeSettings, fairness: FairnessSettings, coveredDt: number) {
+export function explainDutyDraw(crew: Assignment[], candidates: Candidate[], start: Date, end: Date, now: Date, settings: ServiceTimeSettings, fairness: FairnessSettings, coveredDt: number, repeatedMembers: number | null = null) {
   return {
     version: 1 as const,
     windowFrom: dutyWindow(start,settings).toISOString(),
     recordedThrough: new Date(Math.min(+now,+start)).toISOString(),
     targetDt: Math.max(2, settings.minimumDt),
     coveredDt,
+    repeatedMembers,
     considerRole: fairness.considerRole,
     considerTotal: fairness.considerTotal,
     rows: crew.map(({member,role}) => {
@@ -105,4 +106,25 @@ export type DutyExplanation = ReturnType<typeof explainDutyDraw>;
 
 export function matchesDutyCrew(explanation: DutyExplanation, current: {memberId:string;role:string}[]) {
   return explanation.rows.length === current.length && explanation.rows.every(row=>current.some(item=>item.memberId===row.memberId && item.role===row.role));
+}
+
+export function rotationHorizon(start: Date, settings: ServiceTimeSettings) {
+  return new Date(+nextServiceWeek(start,settings).start+1);
+}
+
+export function dutyAdjacentCrews(weeks:DutyWeek[], start:Date, settings:ServiceTimeSettings):CrewRotation {
+  const at=(date:Date)=>weeks.find(item=>item.status!=="CANCELLED" && +item.weekStart===+date)?.assignments.map(item=>item.memberId);
+  return {previous:at(previousServiceStart(start,settings)),next:at(nextServiceWeek(start,settings).start)};
+}
+
+export function planRotatingDutyWeek(base:Candidate[], weeks:DutyWeek[], interval:{start:Date;end:Date}, now:Date, rules:ServiceTimeSettings, fairness:FairnessSettings, random=Math.random) {
+  const candidates=useDutyTime(base,weeks,interval.start,now,rules);
+  const solved=solveWeeklyDraft(candidates,interval.start,interval.end,rules.minimumDt,fairness,random,dutyAdjacentCrews(weeks,interval.start,rules));
+  return {...solved, explanation:solved.plan ? explainDutyDraw(solved.plan.crew,candidates,interval.start,interval.end,now,rules,fairness,solved.coverageDt??0,solved.repeatedMembers):null};
+}
+
+export function draftDutyWeek(interval:{start:Date;end:Date}, plan:NonNullable<ReturnType<typeof solveWeeklyDraft>["plan"]>):DutyWeek {
+  return {status:"DRAFT",weekStart:interval.start,weekEnd:interval.end,
+    assignments:plan.crew.map(item=>({id:item.assignmentId,memberId:item.member.id,role:item.role})),
+    replacements:plan.replacements.map(item=>({...item,source:"RECURRING"}))};
 }

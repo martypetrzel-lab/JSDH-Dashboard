@@ -1136,6 +1136,16 @@ export function planCoveredSegments(
   return { diagnostic, replacements };
 }
 
+export type CrewRotation = { previous?: readonly string[]; next?: readonly string[] };
+export const rotationBlockedMessage = "Jinou plně pokrytou čtveřici se nepodařilo sestavit. Stejná posádka jako v sousedním týdnu se automaticky neuložila.";
+const completeRoster = (ids?: readonly string[]) => ids?.length === 4 && new Set(ids).size === 4 ? new Set(ids) : null;
+export function repeatsAdjacentCrew(ids: readonly string[], rotation: CrewRotation) {
+  return [rotation.previous, rotation.next].some((roster) => {
+    const set = completeRoster(roster);
+    return set && ids.length === 4 && new Set(ids).size === 4 && ids.every(id=>set.has(id));
+  });
+}
+type RotationConstraint = { rotation: CrewRotation; maxPrevious: number };
 export function solveCoveredWeek(
   candidates: Candidate[],
   start: Date,
@@ -1143,6 +1153,7 @@ export function solveCoveredWeek(
   minimumDt = 1,
   fairness: FairnessSettings = DEFAULT_FAIRNESS_SETTINGS,
   random = Math.random,
+  constraint?: RotationConstraint,
 ): { plan: CoveredWeekPlan | null; diagnostic: CoverageDiagnostic | null } {
   const roles: Role[] = ["COMMANDER", "DRIVER", "FIREFIGHTER", "FIREFIGHTER"],
     picked: (Assignment & { assignmentId: string })[] = [],
@@ -1150,9 +1161,11 @@ export function solveCoveredWeek(
   let solution: CoveredWeekPlan | null = null,
     fallback: CoveredWeekPlan | null = null,
     lastDiagnostic: CoverageDiagnostic | null = null;
-  const search = (index: number) => {
+  const previous = completeRoster(constraint?.rotation.previous);
+  const search = (index: number, repeatedSoFar = 0) => {
     if (solution) return;
     if (index === roles.length) {
+      if (constraint && repeatsAdjacentCrew(picked.map(item=>item.member.id), constraint.rotation)) return;
       if (!validateCrew(picked, minimumDt).valid) return;
       const coverage = planCoveredSegments(
         picked,
@@ -1193,6 +1206,8 @@ export function solveCoveredWeek(
         random,
       );
     for (const member of pool) {
+      const repeated = repeatedSoFar + Number(previous?.has(member.id) ?? false);
+      if (constraint && repeated > constraint.maxPrevious) continue;
       used.add(member.id);
       picked.push({
         role,
@@ -1200,7 +1215,7 @@ export function solveCoveredWeek(
         mode: "AUTO",
         assignmentId: `${role}-${index}`,
       });
-      search(index + 1);
+      search(index + 1, repeated);
       picked.pop();
       used.delete(member.id);
       if (solution) return;
@@ -1248,18 +1263,33 @@ export function solveWeeklyDraft(
   configuredMinimumDt = 1,
   fairness: FairnessSettings = DEFAULT_FAIRNESS_SETTINGS,
   random = Math.random,
+  rotation?: CrewRotation,
 ) {
   const targetDt = Math.max(2, configuredMinimumDt);
+  const previous = completeRoster(rotation?.previous);
+  const next = completeRoster(rotation?.next);
+  const constrained = !!(previous || next) && !!rotation;
   let unavailable: ReturnType<typeof solveCoveredWeek> = { plan: null, diagnostic: null };
-  for (let required = Math.min(targetDt, candidates.filter((candidate) => candidate.dt && candidate.active && !candidate.reserveOnly && !candidate.system).length); required >= 0; required--) {
-    const result = solveCoveredWeek(candidates, start, end, required, fairness, random);
-    // A warning about DT must never stand in for an uncovered period or an absent role.
-    if (result.plan && !result.diagnostic) {
-      return { ...result, coverageDt: required, dtWarning: required < targetDt ? dtShortageWarning(targetDt, required) : null };
+  const maxDt = Math.min(targetDt, candidates.filter(candidate=>candidate.dt&&candidate.active&&!candidate.reserveOnly&&!candidate.system).length);
+  for (let required=maxDt; required>=0; required--) {
+    // At the best available DT coverage, prefer the fewest repeated base members.
+    const reuseLimits = previous ? [0,1,2,3] : [4];
+    for (const maxPrevious of reuseLimits) {
+      const result = solveCoveredWeek(candidates,start,end,required,fairness,random,constrained ? {rotation,maxPrevious} : undefined);
+      if (result.plan && !result.diagnostic) {
+        const repeatedMembers = previous ? result.plan.crew.filter(item=>previous.has(item.member.id)).length : null;
+        return { ...result, coverageDt: required, dtWarning: required<targetDt?dtShortageWarning(targetDt,required):null, repeatedMembers, rotationBlocked:false };
+      }
+      if (!unavailable.diagnostic && result.diagnostic) unavailable = {plan:null,diagnostic:result.diagnostic};
     }
-    if (!unavailable.diagnostic && result.diagnostic) unavailable = { plan: null, diagnostic: result.diagnostic };
   }
-  return { ...unavailable, coverageDt: null, dtWarning: null };
+  // Distinguish a real rotation collision from an uncovered week even without the rule.
+  if (constrained) {
+    const any = solveCoveredWeek(candidates,start,end,0,fairness,random);
+    if(any.plan && !any.diagnostic)return {plan:null, diagnostic:null, coverageDt:null, dtWarning:null, repeatedMembers:null, rotationBlocked:true};
+    unavailable.diagnostic ??= any.diagnostic;
+  }
+  return { ...unavailable, coverageDt:null, dtWarning:null, repeatedMembers:null, rotationBlocked:false };
 }
 
 export function dtShortageWarning(target: number, covered: number) {
