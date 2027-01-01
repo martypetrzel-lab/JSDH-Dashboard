@@ -39,7 +39,7 @@ async function get(request: Request) {
       month,
       fulfilled: duty.fulfilled,
       regime: 'rolling-28-42-days',
-      nextDue: duty.nextDue, days: duty.days, elapsedDays: duty.elapsedDays, requiredKm: duty.requiredKm, status: duty.status,
+      nextDue: duty.nextDue, days: duty.days, elapsedDays: duty.elapsedDays, requiredKm: duty.requiredKm, status: duty.status, pendingKm: duty.pendingKm, compliant: duty.compliant,
       lastRecordedActivity: duty.last?.date ?? null,
       lastActivity: last?.date ?? null,
       lastActivityType: last?.type ?? null,

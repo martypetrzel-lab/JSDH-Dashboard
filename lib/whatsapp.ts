@@ -9,7 +9,7 @@ type WhatsAppCrew = {
   replacements?: { originalName:string; replacementName:string; from:string; to:string }[];
   obligations?: {
     dt: { name: string; status: 'ok'|'warning'|'expired'|'missing'; last: string|null; due: string|null; days: number|null }[];
-    drivers: { name: string; fulfilled: boolean; date: string|null; vehicle: string|null; nextDue: string|null; days: number|null; requiredKm: number|null; lastRecordedDate: string|null }[];
+    drivers: { name: string; fulfilled: boolean; date: string|null; vehicle: string|null; nextDue: string|null; days: number|null; requiredKm: number|null; pendingKm: number; compliant: boolean; lastRecordedDate: string|null }[];
     medical: { name: string; status: 'ok'|'warning'|'expired'|'missing'; validUntil: string|null; days: number|null }[];
     monthLabel: string;
   };
@@ -84,13 +84,13 @@ function appendDtDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligatio
 
 function appendDriverDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligations']>['drivers']) {
   const fulfilled=items.filter(item=>item.fulfilled),missing=items.filter(item=>!item.fulfilled);
-  lines.push('',`${emoji.fireEngine} *Kondiční jízdy (průběžně): ${fulfilled.length}/${items.length} splněno*`);
+  lines.push('',`${emoji.fireEngine} *Kondiční jízdy (průběžně): ${fulfilled.length}/${items.length} v intervalu*`);
   if(!items.length){lines.push('Žádní strojníci v evidenci.');return;}
   const describe=(item:typeof items[number])=>{
     const last=item.date ? `poslední jízda ${formatDue(item.date)}${item.vehicle ? ` (${item.vehicle})` : ''}` : 'poslední jízda bez záznamu';
     const term=item.nextDue?`, termín ${formatDue(item.nextDue)}`:''; const state=item.fulfilled?(item.days===0?'dnes':`zbývá ${formatCzechDays(item.days??0)}`):item.requiredKm?`nutná kondiční jízda min. ${item.requiredKm} km${item.days!==null&&item.days<0?`, po termínu ${formatCzechDays(item.days)}`:''}`:'ověřit poslední řízení; způsobilost nepotvrzena'; return bullet(`${item.name} – ${last}${term}, ${state}`);
   };
-  if(fulfilled.length)lines.push(`${emoji.check} Splněno:`,...fulfilled.map(describe));
+  if(fulfilled.length)lines.push(`${emoji.check} V intervalu:`,...fulfilled.map(describe));
   if(missing.length)lines.push(`${emoji.warning} Nutno řešit před výjezdem:`,...missing.map(describe));
 }
 

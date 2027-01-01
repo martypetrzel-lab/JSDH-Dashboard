@@ -24,26 +24,30 @@ export function driverDuty(member:ConditioningMember,activities:DriverActivityRo
   const today=pragueDateOnly(now),todayValue=activityDateValue(today);
   const rows=activities.filter(a=>a.memberId===member.id&&a.date<=todayValue).sort((a,b)=>a.date.localeCompare(b.date)||Number(b.type==='CONDITIONING')-Number(a.type==='CONDITIONING'));
   let qualifyingLast:DriverActivityRow|null=null;
+  let pendingKm=0;
   for(const ride of rows){
     if(!isHeavyDriverVehicle(ride.vehicle)||ride.kilometers===0)continue;
     const days=qualifyingLast?Math.round((parseActivityDate(ride.date).getTime()-parseActivityDate(qualifyingLast.date).getTime())/DAY):null;
     const required=days!==null&&days>=42?20:days!==null&&days>=28?10:0;
-    // Po vzniku povinnosti ji nezruší krátká jízda ani jízda k zásahu.
-    // První doložená jízda je počátek sledované historie, nikoli potvrzení dřívější způsobilosti.
-    if(required>0){if(ride.type==='CONDITIONING'&&(ride.kilometers??0)>=required)qualifyingLast=ride;}
-    else if(ride.type==='INCIDENT'||(ride.kilometers??0)>=(days===null?10:1))qualifyingLast=ride;
+    // Skutečná jízda k zásahu vždy obnoví interní interval. Dříve vzniklá
+    // povinnost zůstává samostatným údajem pro posouzení dle přílohy 10/S.
+    pendingKm=Math.max(pendingKm,required);
+    if(ride.type==='INCIDENT'){qualifyingLast=ride;continue;}
+    const km=ride.kilometers??0;
+    if(km>=(required|| (days===null?10:1)))qualifyingLast=ride;
+    if(pendingKm>0&&km>=pendingKm)pendingKm=0;
   }
   const last=rows.at(-1)??null;
   const elapsedDays=qualifyingLast?Math.round((today.getTime()-parseActivityDate(qualifyingLast.date).getTime())/DAY):null;
   const requiredKm=elapsedDays===null?null:elapsedDays>=42?20:elapsedDays>=28?10:0;
   const status=elapsedDays===null?'missing':requiredKm===20?'overdue20':requiredKm===10?'overdue10':elapsedDays>=21?'warning':'ok';
   const nextDue=qualifyingLast?activityDateValue(new Date(parseActivityDate(qualifyingLast.date).getTime()+28*DAY)):null;
-  return {fulfilled:requiredKm===0,last,qualifyingLast,nextDue,elapsedDays,days:elapsedDays===null?null:28-elapsedDays,requiredKm,status};
+  return {fulfilled:requiredKm===0,last,qualifyingLast,nextDue,elapsedDays,days:elapsedDays===null?null:28-elapsedDays,requiredKm,status,pendingKm,compliant:requiredKm===0&&pendingKm===0};
 }
 export function driverDutyLabel(duty:NonNullable<ReturnType<typeof driverDuty>>){
   if(duty.status==='missing')return 'Bez ověřené jízdy – ověřit poslední řízení';
   if(duty.requiredKm)return `Nutná kondiční jízda min. ${duty.requiredKm} km`;
-  return duty.status==='warning'?'Splněno – termín se blíží':'Splněno';
+  return duty.status==='warning'?'V intervalu – termín se blíží':'V intervalu';
 }
 export function medicalDuty(member:ConditioningMember,now=new Date(),warningDays=60){if(!member.medicalValidUntil)return{validUntil:null,days:null,status:'missing' as const};const validUntil=parseActivityDate(member.medicalValidUntil),today=pragueDateOnly(now),days=Math.ceil((validUntil.getTime()-today.getTime())/86400000);return{validUntil:member.medicalValidUntil,days,status:days<0?'expired' as const:days<=warningDays?'warning' as const:'ok' as const};}
 export function conditioningDutySummary(data:ConditioningData,now=new Date()){
@@ -52,7 +56,7 @@ export function conditioningDutySummary(data:ConditioningData,now=new Date()){
   const dtActivities=data.dtActivities.filter(activity=>activity.date<=today);
   return{
     dt:members.filter(member=>member.dt).map(member=>{const duty=dtDuty(member,dtActivities,now,data.warningDays)!;return{name:member.name,status:duty.status,last:duty.last?.date??null,due:duty.due,days:duty.days};}),
-    drivers:members.filter(member=>member.canDrive).map(member=>{const duty=driverDuty(member,data.driverActivities,now)!;return{name:member.name,fulfilled:duty.fulfilled,date:duty.qualifyingLast?.date??null,vehicle:duty.qualifyingLast?.vehicle?.trim()||null,nextDue:duty.nextDue,days:duty.days,requiredKm:duty.requiredKm,lastRecordedDate:duty.last?.date??null};}),
+    drivers:members.filter(member=>member.canDrive).map(member=>{const duty=driverDuty(member,data.driverActivities,now)!;return{name:member.name,fulfilled:duty.fulfilled,date:duty.qualifyingLast?.date??null,vehicle:duty.qualifyingLast?.vehicle?.trim()||null,nextDue:duty.nextDue,days:duty.days,requiredKm:duty.requiredKm,pendingKm:duty.pendingKm,compliant:duty.compliant,lastRecordedDate:duty.last?.date??null};}),
     medical:members.map(member=>{const duty=medicalDuty(member,now);return{name:member.name,...duty};}),
     monthLabel:czechMonthLabel(now),
   };
