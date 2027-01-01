@@ -56,7 +56,7 @@ export function conditioningDutySummary(data:ConditioningData,now=new Date()){
   const dtActivities=data.dtActivities.filter(activity=>activity.date<=today);
   return{
     dt:members.filter(member=>member.dt).map(member=>{const duty=dtDuty(member,dtActivities,now,data.warningDays)!;return{name:member.name,status:duty.status,last:duty.last?.date??null,due:duty.due,days:duty.days};}),
-    drivers:members.filter(member=>member.canDrive).map(member=>{const duty=driverDuty(member,data.driverActivities,now)!;return{name:member.name,fulfilled:duty.fulfilled,date:duty.qualifyingLast?.date??null,vehicle:duty.qualifyingLast?.vehicle?.trim()||null,activityType:duty.qualifyingLast?.type??null,incidentReference:duty.qualifyingLast?.type==='INCIDENT'?duty.qualifyingLast.incidentReference.trim()||null:null,nextDue:duty.nextDue,days:duty.days,requiredKm:duty.requiredKm,pendingKm:duty.pendingKm,compliant:duty.compliant,lastRecordedDate:duty.last?.date??null};}),
+    drivers:members.filter(member=>member.canDrive).map(member=>{const duty=driverDuty(member,data.driverActivities,now)!;return{name:member.name,fulfilled:duty.fulfilled,date:duty.qualifyingLast?.date??null,vehicle:duty.qualifyingLast?.vehicle?.trim()||null,activityType:duty.qualifyingLast?.type??null,incidentReference:duty.qualifyingLast?.type==='INCIDENT'?duty.qualifyingLast.incidentReference.trim()||null:null,activityNote:duty.qualifyingLast?.note.trim()||null,nextDue:duty.nextDue,days:duty.days,requiredKm:duty.requiredKm,pendingKm:duty.pendingKm,compliant:duty.compliant,lastRecordedDate:duty.last?.date??null};}),
     medical:members.map(member=>{const duty=medicalDuty(member,now);return{name:member.name,...duty};}),
     monthLabel:czechMonthLabel(now),
   };

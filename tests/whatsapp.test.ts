@@ -54,15 +54,15 @@ void test('WhatsApp kondiční jízdy zobrazí oba typy i chybějícího strojn�
     {id:'missing',name:'Aleš Rykl',dt:false,canDrive:true,medicalValidUntil:'2027-01-01'},
     {id:'historic',name:'Historický Strojník',dt:false,canDrive:true,medicalValidUntil:'2027-01-01'},
   ],dtActivities:[],driverActivities:[
-    {id:'a',memberId:'with',date:'2026-09-08',type:'CONDITIONING',vehicle:'CAS 40',kilometers:12,incidentReference:'',note:''},
-    {id:'b',memberId:'without',date:'2026-09-09',type:'INCIDENT',vehicle:'CAS SCANIA',kilometers:null,incidentReference:'Požár-odpad-ostatní',note:''},
+    {id:'a',memberId:'with',date:'2026-09-08',type:'CONDITIONING',vehicle:'CAS 40',kilometers:12,incidentReference:'',note:'Odvoz na servis'},
+    {id:'b',memberId:'without',date:'2026-09-09',type:'INCIDENT',vehicle:'CAS SCANIA',kilometers:null,incidentReference:'Požár-odpad-ostatní',note:'Dohašení kontejneru'},
     {id:'c',memberId:'historic',date:'2026-08-31',type:'CONDITIONING',vehicle:'CAS',kilometers:10,incidentReference:'',note:''},
     {id:'d',memberId:'historic',date:'2026-09-11',type:'CONDITIONING',vehicle:'Budoucí vozidlo',kilometers:10,incidentReference:'',note:''},
   ],warningDays:30};
   const message=buildWhatsAppMessage(crew(conditioningDutySummary(data,now)));
   assert.match(message,/Kondiční jízdy \(průběžně\):/);
-  assert.match(message,/Martin Petržel – poslední jízda 08\.09\.2026 \(CAS 40\) – kondiční jízda, termín 06\.10\.2026/);
-  assert.match(message,/Milan Hél – poslední jízda 09\.09\.2026 \(CAS SCANIA\) – jízda k zásahu: Požár-odpad-ostatní, termín 07\.10\.2026/);
+  assert.match(message,/Martin Petržel – poslední jízda 08\.09\.2026 \(CAS 40\) – kondiční jízda, pozn\.: Odvoz na servis, termín 06\.10\.2026/);
+  assert.match(message,/Milan Hél – poslední jízda 09\.09\.2026 \(CAS SCANIA\) – jízda k zásahu: Požár-odpad-ostatní, pozn\.: Dohašení kontejneru, termín 07\.10\.2026/);
   assert.match(message,/Nutno řešit před výjezdem:[\s\S]*Aleš Rykl – poslední jízda bez záznamu, ověřit/);
   assert.match(message,/Historický Strojník – poslední jízda 31\.08\.2026 \(CAS\) – kondiční jízda, termín 28\.09\.2026/);
   assert.doesNotMatch(message,/Budoucí vozidlo/);
