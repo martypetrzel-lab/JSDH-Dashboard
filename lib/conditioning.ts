@@ -15,15 +15,35 @@ export function czechMonthLabel(date:Date){return new Intl.DateTimeFormat('cs-CZ
 export function latestDtActivity(memberId:string,activities:DtActivityRow[]){return activities.filter(activity=>activity.memberId===memberId).sort((left,right)=>right.date.localeCompare(left.date))[0]??null;}
 export function latestDriverActivity(memberId:string,activities:DriverActivityRow[]){return activities.filter(activity=>activity.memberId===memberId).sort((left,right)=>right.date.localeCompare(left.date))[0]??null;}
 export function dtDuty(member:ConditioningMember,activities:DtActivityRow[],now=new Date(),warningDays=30){if(!member.dt)return null;const last=latestDtActivity(member.id,activities);if(!last)return{last:null,due:null,days:null,status:'missing' as const};const due=addCalendarMonths(parseActivityDate(last.date),3),today=pragueDateOnly(now),days=Math.ceil((due.getTime()-today.getTime())/86400000);return{last,due:activityDateValue(due),days,status:days<0?'expired' as const:days<=warningDays?'warning' as const:'ok' as const};}
+// Nehvizdy: pouze těžká CAS Tatra/Scania (potvrzeno jednotkou).
+// Staré záznamy označené jen CAS patří podle potvrzení do stejné kategorie.
+export function isHeavyDriverVehicle(vehicle:string){return /\b(?:TATRA|SCANIA|CAS)\b/i.test(vehicle);}
+const DAY=86400000;
 export function driverDuty(member:ConditioningMember,activities:DriverActivityRow[],now=new Date()){
   if(!member.canDrive)return null;
-  const current=pragueMonth(now),today=activityDateValue(pragueDateOnly(now));
-  const last=latestDriverActivity(member.id,activities.filter(activity=>activity.date<=today));
-  const currentActivity=last?.date.startsWith(`${current.year}-${String(current.month).padStart(2,'0')}-`)?last:null;
-  // Until this month's ride has taken place, its deadline is the end of this month.
-  // After completion, show the next month's deadline, not the completed one.
-  const nextDue=new Date(Date.UTC(current.year,current.month+(currentActivity?1:0),0,12));
-  return{fulfilled:currentActivity!==null,last,currentActivity,nextDue:activityDateValue(nextDue)};
+  const today=pragueDateOnly(now),todayValue=activityDateValue(today);
+  const rows=activities.filter(a=>a.memberId===member.id&&a.date<=todayValue).sort((a,b)=>a.date.localeCompare(b.date)||Number(b.type==='CONDITIONING')-Number(a.type==='CONDITIONING'));
+  let qualifyingLast:DriverActivityRow|null=null;
+  for(const ride of rows){
+    if(!isHeavyDriverVehicle(ride.vehicle)||ride.kilometers===0)continue;
+    const days=qualifyingLast?Math.round((parseActivityDate(ride.date).getTime()-parseActivityDate(qualifyingLast.date).getTime())/DAY):null;
+    const required=days!==null&&days>=42?20:days!==null&&days>=28?10:0;
+    // Po vzniku povinnosti ji nezruší krátká jízda ani jízda k zásahu.
+    // První doložená jízda je počátek sledované historie, nikoli potvrzení dřívější způsobilosti.
+    if(required>0){if(ride.type==='CONDITIONING'&&(ride.kilometers??0)>=required)qualifyingLast=ride;}
+    else if(ride.type==='INCIDENT'||(ride.kilometers??0)>=(days===null?10:1))qualifyingLast=ride;
+  }
+  const last=rows.at(-1)??null;
+  const elapsedDays=qualifyingLast?Math.round((today.getTime()-parseActivityDate(qualifyingLast.date).getTime())/DAY):null;
+  const requiredKm=elapsedDays===null?null:elapsedDays>=42?20:elapsedDays>=28?10:0;
+  const status=elapsedDays===null?'missing':requiredKm===20?'overdue20':requiredKm===10?'overdue10':elapsedDays>=21?'warning':'ok';
+  const nextDue=qualifyingLast?activityDateValue(new Date(parseActivityDate(qualifyingLast.date).getTime()+28*DAY)):null;
+  return {fulfilled:requiredKm===0,last,qualifyingLast,nextDue,elapsedDays,days:elapsedDays===null?null:28-elapsedDays,requiredKm,status};
+}
+export function driverDutyLabel(duty:NonNullable<ReturnType<typeof driverDuty>>){
+  if(duty.status==='missing')return 'Bez ověřené jízdy – ověřit poslední řízení';
+  if(duty.requiredKm)return `Nutná kondiční jízda min. ${duty.requiredKm} km`;
+  return duty.status==='warning'?'Splněno – termín se blíží':'Splněno';
 }
 export function medicalDuty(member:ConditioningMember,now=new Date(),warningDays=60){if(!member.medicalValidUntil)return{validUntil:null,days:null,status:'missing' as const};const validUntil=parseActivityDate(member.medicalValidUntil),today=pragueDateOnly(now),days=Math.ceil((validUntil.getTime()-today.getTime())/86400000);return{validUntil:member.medicalValidUntil,days,status:days<0?'expired' as const:days<=warningDays?'warning' as const:'ok' as const};}
 export function conditioningDutySummary(data:ConditioningData,now=new Date()){
@@ -32,7 +52,7 @@ export function conditioningDutySummary(data:ConditioningData,now=new Date()){
   const dtActivities=data.dtActivities.filter(activity=>activity.date<=today);
   return{
     dt:members.filter(member=>member.dt).map(member=>{const duty=dtDuty(member,dtActivities,now,data.warningDays)!;return{name:member.name,status:duty.status,last:duty.last?.date??null,due:duty.due,days:duty.days};}),
-    drivers:members.filter(member=>member.canDrive).map(member=>{const duty=driverDuty(member,data.driverActivities,now)!;return{name:member.name,fulfilled:duty.fulfilled,date:duty.last?.date??null,vehicle:duty.last?.vehicle?.trim()||null,nextDue:duty.nextDue};}),
+    drivers:members.filter(member=>member.canDrive).map(member=>{const duty=driverDuty(member,data.driverActivities,now)!;return{name:member.name,fulfilled:duty.fulfilled,date:duty.qualifyingLast?.date??null,vehicle:duty.qualifyingLast?.vehicle?.trim()||null,nextDue:duty.nextDue,days:duty.days,requiredKm:duty.requiredKm,lastRecordedDate:duty.last?.date??null};}),
     medical:members.map(member=>{const duty=medicalDuty(member,now);return{name:member.name,...duty};}),
     monthLabel:czechMonthLabel(now),
   };

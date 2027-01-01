@@ -9,7 +9,7 @@ type WhatsAppCrew = {
   replacements?: { originalName:string; replacementName:string; from:string; to:string }[];
   obligations?: {
     dt: { name: string; status: 'ok'|'warning'|'expired'|'missing'; last: string|null; due: string|null; days: number|null }[];
-    drivers: { name: string; fulfilled: boolean; date: string|null; vehicle: string|null; nextDue: string }[];
+    drivers: { name: string; fulfilled: boolean; date: string|null; vehicle: string|null; nextDue: string|null; days: number|null; requiredKm: number|null; lastRecordedDate: string|null }[];
     medical: { name: string; status: 'ok'|'warning'|'expired'|'missing'; validUntil: string|null; days: number|null }[];
     monthLabel: string;
   };
@@ -48,9 +48,11 @@ export function buildWhatsAppMessage(crew: WhatsAppCrew) {
   ];
   if(crew.replacements?.length){lines.push('',`${emoji.replacement} ZÁSKOKY`);let current='';for(const item of crew.replacements){if(item.originalName!==current){lines.push('',`${item.originalName}:`);current=item.originalName}lines.push(`${item.from}–${item.to} → ${item.replacementName}`)}}
   if (crew.obligations) {
+    const assigned=crew.obligations.drivers.find(item=>item.name===crew.driver);
+    if(assigned&&!assigned.fulfilled)lines.push('',`${emoji.warning} Strojník v rozpisu: před řízením k zásahu ${assigned.requiredKm?`absolvovat kondiční jízdu min. ${assigned.requiredKm} km`:'ověřit poslední kvalifikovanou jízdu a případně splnit kondiční jízdu'}.`);
     lines.push('', `${emoji.warning} *POVINNOSTI*`);
     appendDtDuties(lines, crew.obligations.dt);
-    appendDriverDuties(lines, crew.obligations.drivers, crew.obligations.monthLabel);
+    appendDriverDuties(lines, crew.obligations.drivers);
     appendMedicalDuties(lines, crew.obligations.medical);
   }
   return lines.join('\n');
@@ -80,16 +82,16 @@ function appendDtDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligatio
   }
 }
 
-function appendDriverDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligations']>['drivers'],monthLabel:string) {
+function appendDriverDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligations']>['drivers']) {
   const fulfilled=items.filter(item=>item.fulfilled),missing=items.filter(item=>!item.fulfilled);
-  lines.push('',`${emoji.fireEngine} *Kondiční jízdy – ${monthLabel}: ${fulfilled.length}/${items.length} splněno*`);
+  lines.push('',`${emoji.fireEngine} *Kondiční jízdy (průběžně): ${fulfilled.length}/${items.length} splněno*`);
   if(!items.length){lines.push('Žádní strojníci v evidenci.');return;}
   const describe=(item:typeof items[number])=>{
     const last=item.date ? `poslední jízda ${formatDue(item.date)}${item.vehicle ? ` (${item.vehicle})` : ''}` : 'poslední jízda bez záznamu';
-    return bullet(`${item.name} – ${last}, ${item.fulfilled ? 'další do' : 'splnit do'} ${formatDue(item.nextDue)}`);
+    const term=item.nextDue?`, termín ${formatDue(item.nextDue)}`:''; const state=item.fulfilled?(item.days===0?'dnes':`zbývá ${formatCzechDays(item.days??0)}`):item.requiredKm?`nutná kondiční jízda min. ${item.requiredKm} km${item.days!==null&&item.days<0?`, po termínu ${formatCzechDays(item.days)}`:''}`:'ověřit poslední řízení; způsobilost nepotvrzena'; return bullet(`${item.name} – ${last}${term}, ${state}`);
   };
   if(fulfilled.length)lines.push(`${emoji.check} Splněno:`,...fulfilled.map(describe));
-  if(missing.length)lines.push(`${emoji.warning} Chybí:`,...missing.map(describe));
+  if(missing.length)lines.push(`${emoji.warning} Nutno řešit před výjezdem:`,...missing.map(describe));
 }
 
 function appendMedicalDuties(lines:string[],items:NonNullable<WhatsAppCrew['obligations']>['medical']) {

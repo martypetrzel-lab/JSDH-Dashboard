@@ -1,7 +1,6 @@
 import {
   driverDuty,
   dtDuty,
-  latestDriverActivity,
   pragueMonth,
 } from "@/lib/conditioning";
 import { loadIntegrationConditioningData } from "@/lib/integration-data-server";
@@ -33,12 +32,15 @@ async function get(request: Request) {
   });
   const drivers = data.members.filter((member) => member.canDrive).map((member) => {
     const duty = driverDuty(member, data.driverActivities, now)!;
-    const last = latestDriverActivity(member.id, data.driverActivities);
+    const last = duty.qualifyingLast;
     return {
       memberId: member.id,
       name: member.name,
       month,
       fulfilled: duty.fulfilled,
+      regime: 'rolling-28-42-days',
+      nextDue: duty.nextDue, days: duty.days, elapsedDays: duty.elapsedDays, requiredKm: duty.requiredKm, status: duty.status,
+      lastRecordedActivity: duty.last?.date ?? null,
       lastActivity: last?.date ?? null,
       lastActivityType: last?.type ?? null,
       vehicle: last?.vehicle ?? null,

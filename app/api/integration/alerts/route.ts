@@ -57,11 +57,13 @@ async function get(request: Request) {
     due: duty!.due,
     days: duty!.days,
   }));
-  const drivers = attention.drivers.map(({ member }) => ({
+  const drivers = attention.drivers.map(({ member, duty }) => ({
     memberId: member.id,
     name: member.name,
-    status: "missing",
-    month: attention.monthLabel,
+    status: duty!.status === "missing" ? "missing" : "overdue",
+    month: attention.monthLabel, // compatibility; no monthly deadline
+    regime: "rolling-28-42-days", due: duty!.nextDue, days: duty!.days,
+    elapsedDays: duty!.elapsedDays, requiredKm: duty!.requiredKm,
   }));
   const today = pragueToday(now);
   const medical = members.flatMap((member) => {

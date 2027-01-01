@@ -46,7 +46,7 @@ void test('WhatsApp rozliší splněné, chybějící a prošlé DT z existujíc
   assert.doesNotMatch(message,/Poplachový uživatel/);
 });
 
-void test('WhatsApp kondiční jízdy zobrazí splnění s vozidlem, bez vozidla i chybějícího strojníka',()=>{
+void test('WhatsApp kondiční jízdy zobrazí oba typy i chybějícího strojníka',()=>{
   const now=new Date('2026-09-10T10:00:00Z');
   const data:ConditioningData={members:[
     {id:'with',name:'Martin Petržel',dt:false,canDrive:true,medicalValidUntil:'2027-01-01'},
@@ -55,16 +55,16 @@ void test('WhatsApp kondiční jízdy zobrazí splnění s vozidlem, bez vozidla
     {id:'historic',name:'Historický Strojník',dt:false,canDrive:true,medicalValidUntil:'2027-01-01'},
   ],dtActivities:[],driverActivities:[
     {id:'a',memberId:'with',date:'2026-09-08',type:'CONDITIONING',vehicle:'CAS 40',kilometers:12,incidentReference:'',note:''},
-    {id:'b',memberId:'without',date:'2026-09-09',type:'INCIDENT',vehicle:'',kilometers:null,incidentReference:'',note:''},
+    {id:'b',memberId:'without',date:'2026-09-09',type:'INCIDENT',vehicle:'CAS SCANIA',kilometers:null,incidentReference:'',note:''},
     {id:'c',memberId:'historic',date:'2026-08-31',type:'CONDITIONING',vehicle:'CAS',kilometers:10,incidentReference:'',note:''},
     {id:'d',memberId:'historic',date:'2026-09-11',type:'CONDITIONING',vehicle:'Budoucí vozidlo',kilometers:10,incidentReference:'',note:''},
   ],warningDays:30};
   const message=buildWhatsAppMessage(crew(conditioningDutySummary(data,now)));
-  assert.match(message,/Kondiční jízdy – září 2026:/);
-  assert.match(message,/Martin Petržel – poslední jízda 08\.09\.2026 \(CAS 40\), další do 31\.10\.2026/);
-  assert.match(message,/Milan Hél – poslední jízda 09\.09\.2026, další do 31\.10\.2026/);
-  assert.match(message,/Chybí:[\s\S]*Aleš Rykl – poslední jízda bez záznamu, splnit do 30\.09\.2026/);
-  assert.match(message,/Historický Strojník – poslední jízda 31\.08\.2026 \(CAS\), splnit do 30\.09\.2026/);
+  assert.match(message,/Kondiční jízdy \(průběžně\):/);
+  assert.match(message,/Martin Petržel – poslední jízda 08\.09\.2026 \(CAS 40\), termín 06\.10\.2026/);
+  assert.match(message,/Milan Hél – poslední jízda 09\.09\.2026 \(CAS SCANIA\), termín 07\.10\.2026/);
+  assert.match(message,/Nutno řešit před výjezdem:[\s\S]*Aleš Rykl – poslední jízda bez záznamu, ověřit/);
+  assert.match(message,/Historický Strojník – poslední jízda 31\.08\.2026 \(CAS\), termín 28\.09\.2026/);
   assert.doesNotMatch(message,/Budoucí vozidlo/);
 });
 
@@ -89,12 +89,12 @@ void test('WhatsApp zdravotní zobrazí neplatné, 60 a 1 den do konce, bez záz
 
 void test('WhatsApp oznámí samostatně splněné DT, jízdy a zdravotní prohlídky',()=>{
   const now=new Date('2026-09-10T10:00:00Z');
-  const data:ConditioningData={members:[{id:'all',name:'Člen Vpořádku',dt:true,canDrive:true,medicalValidUntil:'2027-01-01'}],dtActivities:[{id:'d',memberId:'all',date:'2026-09-01',type:'CONDITIONING',cylinderNumber:'',carrierNumber:'',maskNumber:'',incidentReference:'',note:''}],driverActivities:[{id:'j',memberId:'all',date:'2026-09-02',type:'CONDITIONING',vehicle:'CAS',kilometers:null,incidentReference:'',note:''}],warningDays:30};
+  const data:ConditioningData={members:[{id:'all',name:'Člen Vpořádku',dt:true,canDrive:true,medicalValidUntil:'2027-01-01'}],dtActivities:[{id:'d',memberId:'all',date:'2026-09-01',type:'CONDITIONING',cylinderNumber:'',carrierNumber:'',maskNumber:'',incidentReference:'',note:''}],driverActivities:[{id:'j',memberId:'all',date:'2026-09-02',type:'CONDITIONING',vehicle:'CAS',kilometers:10,incidentReference:'',note:''}],warningDays:30};
   const message=buildWhatsAppMessage(crew(conditioningDutySummary(data,now)));
   assert.match(message,/Kondice DT: 1\/1 splněno/);
   assert.match(message,/Člen Vpořádku – poslední 01\.09\.2026, další do 01\.12\.2026/);
-  assert.match(message,/Kondiční jízdy – září 2026: 1\/1 splněno/);
-  assert.match(message,/Člen Vpořádku – poslední jízda 02\.09\.2026 \(CAS\), další do 31\.10\.2026/);
+  assert.match(message,/Kondiční jízdy \(průběžně\): 1\/1 splněno/);
+  assert.match(message,/Člen Vpořádku – poslední jízda 02\.09\.2026 \(CAS\), termín 30\.09\.2026/);
   assert.match(message,/Zdravotní prohlídky: 1\/1 platných/);
   assert.match(message,/Člen Vpořádku – zbývá 113 dní \(do 01\.01\.2027\)/);
 });
@@ -123,3 +123,5 @@ void test('měsíční WhatsApp plán je kompaktní',()=>{const message=buildMon
 void test('aktualizovaná WhatsApp zpráva obsahuje časové záskoky',()=>{const message=buildWhatsAppMessage({updated:true,from:'07.09.2026 06:00',to:'14.09.2026 06:00',commander:'Velitel',driver:'Strojník',firefighters:['Původní hasič','Hasič B'],dt:['Velitel'],replacements:[{originalName:'Původní hasič',replacementName:'Náhradník',from:'08.09.2026 06:00',to:'09.09.2026 06:00'}]});assert.match(message,/AKTUALIZACE TÝDENNÍ SLUŽBY/);assert.ok(message.includes(`${String.fromCodePoint(0x1f504)} ZÁSKOKY`));assert.match(message,/Původní hasič:/);assert.match(message,/→ Náhradník/);});
 void test('WhatsApp nezamlčí nevyřešený záskok potvrzené služby',()=>{const message=buildWhatsAppMessage({from:'14.09.2026 06:00',to:'21.09.2026 06:00',commander:'Velitel',driver:'Strojník',firefighters:['Petržel Martin','Hasič B'],dt:['Velitel'],replacements:[{originalName:'Petržel Martin',replacementName:'Náhradník zatím nebyl nalezen',from:'17.09.2026 06:00',to:'18.09.2026 06:00'}]});assert.match(message,/Petržel Martin:/);assert.match(message,/17\.09\.2026 06:00–18\.09\.2026 06:00 → Náhradník zatím nebyl nalezen/);});
 void test('WhatsApp nepoužívá staré dočasné změny funkcí',()=>{const source=readFileSync('lib/whatsapp.ts','utf8');assert.doesNotMatch(source,/temporaryCrews/);});
+
+void test('WhatsApp nepovažuje strojníka po lhůtě za způsobilého jen proto, že má naplánovanou službu',()=>{const data:ConditioningData={members:[{id:'m',name:'Strojník',dt:false,canDrive:true}],dtActivities:[],driverActivities:[{id:'j',memberId:'m',date:'2026-11-01',type:'CONDITIONING',vehicle:'CAS Tatra',kilometers:20,incidentReference:'',note:''}],warningDays:30};const msg=buildWhatsAppMessage(crew(conditioningDutySummary(data,new Date('2026-12-13T12:00:00Z'))));assert.match(msg,/Strojník v rozpisu: před řízením k zásahu absolvovat kondiční jízdu min\. 20 km/);assert.match(msg,/0\/1 splněno/);});

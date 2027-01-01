@@ -208,7 +208,7 @@ test("month přijímá pouze YYYY-MM", () => {
   assert.equal(validIntegrationMonth("09-2026"), false);
 });
 
-test("conditioning API používá tříměsíční DT a měsíční pravidla", () => {
+test("conditioning API používá tříměsíční DT a průběžné 28/42denní pravidlo", () => {
   const member = { id: "m1", name: "První Člen", dt: true, canDrive: true };
   const dt = dtDuty(member, [{ id: "d", memberId: "m1", date: "2026-06-01", type: "CONDITIONING", cylinderNumber: "", carrierNumber: "", maskNumber: "", incidentReference: "", note: "" }], new Date("2026-09-06T10:00:00Z"), 30);
   const driver = driverDuty(member, [{ id: "j", memberId: "m1", date: "2026-09-02", type: "CONDITIONING", vehicle: "CAS", kilometers: 10, incidentReference: "", note: "" }], new Date("2026-09-06T10:00:00Z"));
